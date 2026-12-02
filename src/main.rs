@@ -20,8 +20,12 @@ struct Args {
     #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u32).range(1..))]
     tick_ms: u32,
 
-    /// Time to verify a new socket and exchange ContactInfo in milliseconds.
-    #[arg(long, default_value_t = 500)]
+    /// Symmetric network round-trip time between any two validators in milliseconds.
+    #[arg(long, default_value_t = 100)]
+    rtt_ms: u32,
+
+    /// Optional local processing delay per peer check in milliseconds, added once across both dials.
+    #[arg(long, default_value_t = 0)]
     verify_ms: u32,
 
     /// Independent joins to simulate per bootstrap node count.
@@ -51,12 +55,13 @@ fn main() {
     let network = Network {
         validators: usize::from(args.validators),
         tick_ms: args.tick_ms,
+        rtt_ms: args.rtt_ms,
         verification_ms: args.verify_ms,
     };
     let mut rng = Mt64::new(args.rng_seed);
     println!(
-        "{} validators, {} ms ticks, {} ms verification, {} trials per seed count, RNG seed {}\n",
-        args.validators, args.tick_ms, args.verify_ms, args.trials, args.rng_seed
+        "{} validators, {} ms ticks, {} ms RTT, {} ms local processing per check, {} trials per seed count, RNG seed {}\n",
+        args.validators, args.tick_ms, args.rtt_ms, args.verify_ms, args.trials, args.rng_seed
     );
     println!(
         "| Seeds | Median to all sockets | Median to all verified ContactInfos | 95th percentile to all verified |"

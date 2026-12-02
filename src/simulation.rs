@@ -7,6 +7,7 @@ use rand_mt::Mt64;
 pub struct Network {
     pub validators: usize,
     pub tick_ms: u32,
+    pub rtt_ms: u32,
     pub verification_ms: u32,
 }
 
@@ -32,7 +33,12 @@ impl Network {
     pub fn cold_join(&self, seeds: usize, rng: &mut Mt64) -> JoinTime {
         let residents = self.validators - 1;
         let newcomer = residents;
-        let delay = Duration::from_millis(self.verification_ms.into());
+        let rtt = Duration::from_millis(self.rtt_ms.into());
+        let one_way = rtt / 2;
+        // Each of the two sequential dials takes one RTT for Retry, one RTT for the
+        // TLS handshake, then one one-way flight to deliver the dialer's ContactInfo.
+        let dial_time = rtt * 2 + one_way;
+        let verification_time = Duration::from_millis(self.verification_ms.into()) + dial_time * 2;
         let tick_ns = u64::from(self.tick_ms) * 1_000_000;
         let tick = Duration::from_nanos(tick_ns);
 
@@ -40,32 +46,37 @@ impl Network {
             // The newcomer already has every socket in its seed configuration.
             return JoinTime {
                 all_sockets: Duration::ZERO,
-                all_verified: delay,
+                all_verified: verification_time,
             };
         }
 
         // Every resident already knows every other resident. Until it verifies the
         // newcomer, none of its repair sends can change either directory.
-        let mut sends = BinaryHeap::with_capacity(residents);
+        let mut deliveries = BinaryHeap::with_capacity(residents);
         let mut checking_or_verified = vec![false; residents];
         let mut introduced = seeds;
-        let mut last_check_finishes = delay;
-        let first_tick = |ready: Duration, rng: &mut Mt64| {
-            // Sampling the offset at activation is equivalent to sampling an
-            // independent timer phase at startup. Later ticks use the same period.
-            ready + Duration::from_nanos(uniform_below(rng, tick_ns))
+        let mut last_check_finishes = verification_time;
+        let first_delivery = |ready: Duration, rng: &mut Mt64| {
+            // Sample the wait for the sender's next tick at activation. A fixed
+            // one-way delay preserves delivery order and the period between arrivals.
+            ready + Duration::from_nanos(uniform_below(rng, tick_ns)) + one_way
         };
         for (seed, checking) in checking_or_verified.iter_mut().enumerate().take(seeds) {
             *checking = true;
-            sends.push(Reverse((first_tick(delay, rng), seed)));
+            deliveries.push(Reverse((first_delivery(verification_time, rng), seed)));
         }
 
-        while let Some(Reverse((now, sender))) = sends.pop() {
-            if introduced == residents && last_check_finishes <= now {
-                return JoinTime {
-                    all_sockets: last_check_finishes,
-                    all_verified: last_check_finishes,
-                };
+        while let Some(Reverse((now, sender))) = deliveries.pop() {
+            if introduced == residents {
+                // In a resident-initiated exchange the newcomer learns the socket
+                // from the first ContactInfo, before it completes the return dial.
+                let last_direct_socket = last_check_finishes - dial_time;
+                if last_direct_socket <= now {
+                    return JoinTime {
+                        all_sockets: last_direct_socket,
+                        all_verified: last_check_finishes,
+                    };
+                }
             }
 
             // A verified resident has an outgoing connection to everyone except itself.
@@ -77,7 +88,7 @@ impl Network {
                 let all_verified = if introduced == residents {
                     last_check_finishes
                 } else {
-                    now + delay
+                    now + verification_time
                 };
                 return JoinTime {
                     all_sockets: now,
@@ -88,10 +99,13 @@ impl Network {
             if !checking_or_verified[recipient] {
                 checking_or_verified[recipient] = true;
                 introduced += 1;
-                last_check_finishes = now + delay;
-                sends.push(Reverse((first_tick(last_check_finishes, rng), recipient)));
+                last_check_finishes = now + verification_time;
+                deliveries.push(Reverse((
+                    first_delivery(last_check_finishes, rng),
+                    recipient,
+                )));
             }
-            sends.push(Reverse((now + tick, sender)));
+            deliveries.push(Reverse((now + tick, sender)));
         }
         unreachable!("each seed starts a periodic repair timer")
     }
@@ -135,7 +149,8 @@ mod tests {
         let network = Network {
             validators: 4,
             tick_ms: 250,
-            verification_ms: 500,
+            rtt_ms: 100,
+            verification_ms: 0,
         };
         let join = network.cold_join(3, &mut Mt64::new(1));
         assert_eq!(join.all_sockets, Duration::ZERO);
@@ -147,6 +162,7 @@ mod tests {
         let network = Network {
             validators: 3,
             tick_ms: 250,
+            rtt_ms: 0,
             verification_ms: 500,
         };
         // The seed's first repair goes directly to the newcomer.
@@ -158,6 +174,22 @@ mod tests {
             join.all_verified,
             join.all_sockets + Duration::from_millis(500)
         );
+
+        // Same first tick and recipient. The seed exchange now takes 155 ms longer,
+        // and the full directory spends 15.5 ms in transit on the established stream.
+        let with_rtt = Network {
+            rtt_ms: 31,
+            ..network
+        }
+        .cold_join(1, &mut Mt64::new(0));
+        assert_eq!(
+            with_rtt.all_sockets,
+            join.all_sockets + Duration::from_micros(170_500)
+        );
+        assert_eq!(
+            with_rtt.all_verified - with_rtt.all_sockets,
+            Duration::from_millis(655)
+        );
     }
 
     #[test]
@@ -165,10 +197,11 @@ mod tests {
         let network = Network {
             validators: 3,
             tick_ms: 250,
-            verification_ms: 500,
+            rtt_ms: 100,
+            verification_ms: 0,
         };
         // The seed refers the newcomer to the other resident, then sends the
-        // newcomer its full directory one tick into the resident's 500 ms check.
+        // newcomer its full directory one tick into the resident's 500 ms exchange.
         let join = network.cold_join(1, &mut Mt64::new(9));
         assert_eq!(
             join.all_verified - join.all_sockets,
@@ -177,10 +210,28 @@ mod tests {
     }
 
     #[test]
-    fn zero_verification_delay_makes_hints_immediately_usable() {
+    fn incoming_publication_reveals_socket_before_return_dial_finishes() {
+        let network = Network {
+            validators: 3,
+            tick_ms: 250,
+            rtt_ms: 40,
+            verification_ms: 0,
+        };
+        // The seed refers the newcomer to the only remaining resident.
+        // Its first publication and the return publication each take 2.5 RTT.
+        let join = network.cold_join(1, &mut Mt64::new(1));
+        assert_eq!(
+            join.all_verified - join.all_sockets,
+            Duration::from_millis(100)
+        );
+    }
+
+    #[test]
+    fn zero_network_and_processing_delay_make_hints_immediately_usable() {
         let network = Network {
             validators: 50,
             tick_ms: 125,
+            rtt_ms: 0,
             verification_ms: 0,
         };
         let mut rng = Mt64::new(42);

@@ -299,19 +299,22 @@ message. It still needs a verified ContactInfo from each owner.
 Start the clock when the newcomer dials its seeds. The other 1,999 validators
 are healthy and have complete IPv4 directories. Each chooses one recipient
 uniformly at random per 250 ms tick. Validators start their timers at
-independently sampled offsets within that interval.
-The model allows concurrent checks. Initial seed connections and subsequent
-socket checks take **500 ms** each, including the return ContactInfo. After
-that delay, a resident can forward the newcomer's socket or select it as a
-repair recipient. A full IPv4 directory fits in one repair message.
+independently sampled offsets within that interval. The experiment assumes
+a symmetric **100 ms RTT** between every pair. A repair takes **50 ms** to arrive.
+
+Seed connections and subsequent socket checks run concurrently. For each fresh
+dial the model allows one RTT for Retry, one RTT for the handshake, and half an
+RTT for the first ContactInfo to arrive. The dial and return dial together take
+**500 ms**, with zero local processing delay. After that exchange a resident
+can forward the newcomer's socket or choose it as a repair recipient.
 Handshake limits, failures and backoff can extend these times.
 
 | Seeds contacted at startup | Median to all sockets | Median to all verified ContactInfos | 95th percentile to all verified |
 | ---: | ---: | ---: | ---: |
-| 1 | 4.66 s | 5.16 s | 6.25 s |
-| 2 | 4.27 s | 4.77 s | 5.85 s |
-| 3 | 4.02 s | 4.52 s | 5.61 s |
-| 4 | 3.87 s | 4.37 s | 5.44 s |
+| 1 | 4.89 s | 5.39 s | 6.51 s |
+| 2 | 4.48 s | 4.98 s | 6.09 s |
+| 3 | 4.21 s | 4.71 s | 5.85 s |
+| 4 | 4.05 s | 4.55 s | 5.67 s |
 
 Each row covers 10,000 simulated joins. Run `cargo run --release --locked`
 from the repository root to reproduce the table.
