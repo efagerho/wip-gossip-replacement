@@ -229,13 +229,13 @@ fn repair_message(sockets: &[SocketAddr]) -> Vec<u8> {
     let mut message = Vec::with_capacity(size);
     message.push(2);
     for (ipv4, count) in [(true, v4), (false, v6)] {
-        message.extend_from_slice(&(count as u16).to_be_bytes());
+        message.extend_from_slice(&(count as u16).to_le_bytes());
         for socket in sockets.iter().filter(|s| s.is_ipv4() == ipv4) {
             match socket.ip() {
                 IpAddr::V4(ip) => message.extend_from_slice(&ip.octets()),
                 IpAddr::V6(ip) => message.extend_from_slice(&ip.octets()),
             }
-            message.extend_from_slice(&socket.port().to_be_bytes());
+            message.extend_from_slice(&socket.port().to_le_bytes());
         }
     }
     message
@@ -255,8 +255,8 @@ fn check_repair() {
     assert_eq!(
         repair_message(&[ipv6, ipv4]),
         [
-            2, 0, 1, 192, 0, 2, 1, 0x1f, 0x40, 0, 1, 0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 1, 0x1f, 0x41,
+            2, 1, 0, 192, 0, 2, 1, 0x40, 0x1f, 1, 0, 0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 1, 0x41, 0x1f,
         ]
     );
     let full_v4: Vec<_> = (1..=2000)
@@ -264,7 +264,7 @@ fn check_repair() {
         .collect();
     let message = repair_message(&full_v4);
     assert_eq!(message.len(), 12_005);
-    assert_eq!(&message[..3], &[2, 0x07, 0xd0]);
+    assert_eq!(&message[..3], &[2, 0xd0, 0x07]);
     assert_eq!(&message[message.len() - 2..], &[0, 0]);
 
     let mut b = Sender::default();

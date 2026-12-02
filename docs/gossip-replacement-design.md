@@ -117,8 +117,8 @@ connect to receive its ContactInfo.
 
 ### Wire format
 
-The schemas use wincode with fixed-width, big-endian
-integers. [wincode schema derives](https://docs.rs/wincode/0.6.3/wincode/#derive-attributes)
+The schemas use wincode's default fixed-width, little-endian integer encoding.
+IP addresses use their standard octet order. [wincode configuration](https://docs.rs/wincode/0.6.3/wincode/config/struct.Configuration.html)
 
 ```rust,ignore
 use wincode::{containers, len::UseIntLen, SchemaRead, SchemaWrite};
