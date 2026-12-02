@@ -1,0 +1,72 @@
+mod simulation;
+
+use clap::Parser;
+use clap::error::ErrorKind;
+use rand_mt::Mt64;
+use simulation::{Network, experiment};
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Args {
+    /// Total validators, including the newcomer.
+    #[arg(long, default_value_t = 2000, value_parser = clap::value_parser!(u16).range(2..=2000))]
+    validators: u16,
+
+    /// Comma-separated bootstrap node counts (defaults to 1 through 4, up to the resident count).
+    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u16).range(1..))]
+    seeds: Vec<u16>,
+
+    /// Repair period for each validator in milliseconds.
+    #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u32).range(1..))]
+    tick_ms: u32,
+
+    /// Time to verify a new socket and exchange ContactInfo in milliseconds.
+    #[arg(long, default_value_t = 500)]
+    verify_ms: u32,
+
+    /// Independent joins to simulate per bootstrap node count.
+    #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u32).range(1..))]
+    trials: u32,
+
+    /// Seed for the experiment's pseudorandom number generator.
+    #[arg(long, default_value_t = 42)]
+    rng_seed: u64,
+}
+
+fn main() {
+    let args = Args::parse();
+    let residents = args.validators - 1;
+    let seeds = if args.seeds.is_empty() {
+        (1..=4.min(residents)).collect()
+    } else {
+        args.seeds
+    };
+    if seeds.iter().any(|&count| count > residents) {
+        clap::Error::raw(
+            ErrorKind::ValueValidation,
+            format!("--seeds must contain counts from 1 through {residents} for this network\n"),
+        )
+        .exit();
+    }
+    let network = Network {
+        validators: usize::from(args.validators),
+        tick_ms: args.tick_ms,
+        verification_ms: args.verify_ms,
+    };
+    let mut rng = Mt64::new(args.rng_seed);
+    println!(
+        "{} validators, {} ms ticks, {} ms verification, {} trials per seed count, RNG seed {}\n",
+        args.validators, args.tick_ms, args.verify_ms, args.trials, args.rng_seed
+    );
+    println!(
+        "| Seeds | Median to all sockets | Median to all verified ContactInfos | 95th percentile to all verified |"
+    );
+    println!("| ---: | ---: | ---: | ---: |");
+    for count in seeds {
+        let stats = experiment(&network, usize::from(count), args.trials, &mut rng);
+        println!(
+            "| {count} | {:.2} s | {:.2} s | {:.2} s |",
+            stats.median_sockets_s, stats.median_verified_s, stats.p95_verified_s
+        );
+    }
+}

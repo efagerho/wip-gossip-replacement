@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="404" viewBox="0 0 720 404" role="img" aria-labelledby="title desc">
+  <title id="title">Validating a direct ContactInfo</title>
+  <desc id="desc">A publishes its ContactInfo on its active connection for the cluster. The receiver identifies A from TLS, checks the services and stake, and stores the record under A's authenticated node key. Each valid publication renews the local lease for 15 minutes from receipt.</desc>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #172033; text-anchor: middle; }
+    .name { font-size: 19px; font-weight: 650; }
+    .detail { font-size: 15px; fill: #475569; }
+    .flow { fill: none; stroke: #2563eb; stroke-width: 2; stroke-linejoin: round; }
+  </style>
+  <rect width="720" height="404" rx="10" fill="#fff"/>
+  <rect x="20" y="16" width="422" height="71" rx="7" fill="#eff6ff" stroke="#64748b"/>
+  <text x="231" y="45" class="name">A publishes its ContactInfo</text>
+  <text x="231" y="70" class="detail">Identify A from TLS and validate the services.</text>
+  <path class="flow" d="M442 52 H538 M528 46 L538 52 L528 58"/>
+  <text x="491" y="40" class="detail">Invalid</text>
+  <rect x="540" y="26" width="160" height="52" rx="7" fill="#f1f5f9" stroke="#64748b"/>
+  <text x="620" y="58" class="name">Discard entry</text>
+
+  <path class="flow" d="M231 87 V131 M225 121 L231 131 L237 121"/>
+  <text x="261" y="114" class="detail">Valid</text>
+  <rect x="87" y="133" width="546" height="54" rx="7" fill="#f1f5f9" stroke="#64748b"/>
+  <text x="360" y="166" class="name">Look up owner A in the local epoch stake view</text>
+
+  <path class="flow" d="M360 187 V204 H184 V247 M178 237 L184 247 L190 237"/>
+  <path class="flow" d="M360 204 H536 V247 M530 237 L536 247 L542 237"/>
+  <text x="253" y="232" class="detail">Positive stake</text>
+  <text x="451" y="232" class="detail">Zero or unknown stake</text>
+
+  <rect x="20" y="249" width="328" height="85" rx="7" fill="#dbeafe" stroke="#64748b"/>
+  <text x="184" y="278" class="name">Directory · up to 2,000</text>
+  <text x="184" y="308" class="detail">A has a reserved slot.</text>
+  <rect x="372" y="249" width="328" height="85" rx="7" fill="#f1f5f9" stroke="#64748b"/>
+  <text x="536" y="278" class="name">Discard entry</text>
+  <text x="536" y="308" class="detail">Only staked owners have a slot.</text>
+
+  <text x="360" y="364" class="detail">Apply publications in order on A’s active incoming connection.</text>
+  <text x="360" y="386" class="detail">Each valid publication renews A’s 15-minute lease, even for identical bytes.</text>
+</svg>
