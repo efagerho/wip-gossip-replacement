@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="330" viewBox="0 0 720 330" role="img" aria-labelledby="title desc">
-  <title id="title">Direct publication and scheduled repair</title>
-  <desc id="desc">A publishes its updated ContactInfo directly to B and C. B independently chooses D for repair and sends A’s verified Directory socket. D dials A and publishes its own ContactInfo. A dials D back and publishes the record containing port 8007.</desc>
+  <title id="title">Beacon publication and repair</title>
+  <desc id="desc">A refreshes its ContactInfo with B and C. B chooses D for repair and sends A’s verified Beacon socket. D dials A and sends its own ContactInfo. A dials D back and sends its ContactInfo to D.</desc>
   <style>
     text { font-family: system-ui, sans-serif; fill: #172033; text-anchor: middle; }
     .name { font-size: 19px; font-weight: 650; }
@@ -8,7 +8,7 @@
     .arrow { fill: none; stroke: #2563eb; stroke-width: 2; stroke-linejoin: round; }
   </style>
   <rect width="720" height="330" rx="10" fill="#fff"/>
-  <text x="360" y="33" class="name">A publishes its new Alpenglow port</text>
+  <text x="360" y="33" class="name">A refreshes its ContactInfo</text>
 
   <g stroke="#64748b">
     <rect x="14" y="113" width="150" height="68" rx="7" fill="#dbeafe"/>
@@ -17,7 +17,7 @@
     <rect x="568" y="65" width="138" height="68" rx="7" fill="#dcfce7"/>
   </g>
   <text x="89" y="141" class="name">Publisher A</text>
-  <text x="89" y="163" class="detail">Port 8007</text>
+  <text x="89" y="163" class="detail">Own ContactInfo</text>
   <text x="397" y="94" class="name">Validator B</text>
   <text x="397" y="117" class="detail">Stores A’s entry</text>
   <text x="397" y="204" class="name">Validator C</text>
@@ -33,7 +33,7 @@
   <path class="arrow" d="M554 94 L563 99 L554 104"/>
   <text x="521" y="87" class="detail">Repair</text>
 
-  <text x="360" y="274" class="detail">B chooses D for repair and pushes A’s Directory socket.</text>
+  <text x="360" y="274" class="detail">B chooses D for repair and pushes A’s Beacon socket.</text>
   <rect x="16" y="289" width="688" height="31" rx="5" fill="#f1f5f9"/>
-  <text x="360" y="310" class="detail">D dials A. On the return connection A publishes its port update to D.</text>
+  <text x="360" y="310" class="detail">D dials A. A dials back and sends its ContactInfo to D.</text>
 </svg>

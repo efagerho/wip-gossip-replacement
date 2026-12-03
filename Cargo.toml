@@ -3,7 +3,7 @@ name = "gossip-sim"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Cold-join simulator for the validator directory protocol"
+description = "Cold-join simulator for the Beacon protocol"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }

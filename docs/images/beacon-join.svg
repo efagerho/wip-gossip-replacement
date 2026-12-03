@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="351" viewBox="0 0 720 351" role="img" aria-labelledby="title desc">
-  <title id="title">Two independent connections between validators A and B</title>
-  <desc id="desc">After opening a connection to B, A sends its ContactInfo to B in the first packet. B independently dials A and sends its own ContactInfo. Both connections stay open.</desc>
+  <title id="title">Two independent Beacon connections between validators A and B</title>
+  <desc id="desc">After opening a connection to B, A sends its ContactInfo in the first Beacon message. B independently dials A and sends its own ContactInfo. Both connections stay open.</desc>
   <style>
     text { font-family: system-ui, sans-serif; fill: #172033; text-anchor: middle; }
     .name { font-size: 19px; font-weight: 650; }
@@ -20,13 +20,13 @@
   <rect x="16" y="191" width="688" height="112" rx="7" fill="#f0fdf4"/>
   <path class="lane" d="M104 55V303 M616 55V303"/>
   <text x="360" y="91" class="name">Connection opened by A</text>
-  <text x="360" y="119" class="label">A dials B’s advertised directory address</text>
+  <text x="360" y="119" class="label">A dials B’s advertised Beacon address</text>
   <path class="a" d="M104 128 H613 M604 123 L613 128 L604 133"/>
-  <text x="360" y="156" class="label">A sends its ContactInfo to B in the first packet</text>
+  <text x="360" y="156" class="label">A sends its ContactInfo in the first Beacon message</text>
   <path class="a" d="M104 165 H613 M604 160 L613 165 L604 170"/>
 
   <text x="360" y="215" class="name">Connection opened by B</text>
-  <text x="360" y="243" class="label">B dials A’s advertised directory address</text>
+  <text x="360" y="243" class="label">B dials A’s advertised Beacon address</text>
   <path class="b" d="M616 252 H107 M116 247 L107 252 L116 257"/>
   <text x="360" y="280" class="label">On its send tick, B sends its ContactInfo to A</text>
   <path class="b" d="M616 289 H107 M116 284 L107 289 L116 294"/>

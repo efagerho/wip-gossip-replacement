@@ -16,7 +16,7 @@ const LOCAL: char = 'B';
 struct Entry {
     contents_id: u8, // Stands for the encoded ContactInfo in this fixture.
     size: usize,
-    directory: SocketAddr,
+    beacon_socket: SocketAddr,
 }
 
 struct CachedEntry {
@@ -169,15 +169,15 @@ impl Sender {
                     || self
                         .outgoing
                         .get(&key)
-                        .is_some_and(|path| path.checked_socket == Some(entry.directory));
+                        .is_some_and(|path| path.checked_socket == Some(entry.beacon_socket));
                 if checked {
-                    let bytes = if entry.directory.is_ipv4() { 6 } else { 18 };
+                    let bytes = if entry.beacon_socket.is_ipv4() { 6 } else { 18 };
                     if direct_bytes + size + bytes > MAX_MESSAGE_BYTES {
                         self.pass = Some((id, last_visited));
                         break;
                     }
                     size += bytes;
-                    sockets.push(entry.directory);
+                    sockets.push(entry.beacon_socket);
                 }
             }
             last_visited = Some(key);
@@ -245,7 +245,7 @@ fn contact(owner: char, contents_id: u8) -> Entry {
     Entry {
         contents_id,
         size: 1 + 2 * 8,
-        directory: SocketAddr::from((Ipv4Addr::LOCALHOST, owner as u16)),
+        beacon_socket: SocketAddr::from((Ipv4Addr::LOCALHOST, owner as u16)),
     }
 }
 
@@ -272,14 +272,14 @@ fn check_repair() {
         b.slots.insert(owner, None);
     }
     let mut local = contact(LOCAL, 1);
-    local.directory = ipv4;
+    local.beacon_socket = ipv4;
     b.store(LOCAL, local, 0);
     for owner in ['A', 'C'] {
         b.admit(owner, Incoming(1));
         b.admit(owner, Outgoing);
     }
     let mut a = contact('A', 1);
-    a.directory = ipv6;
+    a.beacon_socket = ipv6;
     // Even identical payloads update only the authenticated sender's slot.
     b.receive_publication('C', Incoming(1), a.clone(), 0);
     assert!(b.slots[&'A'].is_none());
@@ -315,7 +315,7 @@ fn check_renewal() {
     node.store(LOCAL, local.clone(), 0);
     node.admit('A', Outgoing);
     node.admit('A', Incoming(1));
-    node.outgoing.get_mut(&'A').unwrap().checked_socket = Some(peer.directory);
+    node.outgoing.get_mut(&'A').unwrap().checked_socket = Some(peer.beacon_socket);
     node.receive_publication('A', Incoming(1), peer.clone(), 0);
 
     node.send_tick(0, None);
@@ -332,13 +332,16 @@ fn check_renewal() {
     node.send_tick(deadline - TICK_MS, Some('A'));
     assert_eq!(
         node.repair_write.take(),
-        Some(('A', repair_message(&[peer.directory, local.directory])))
+        Some((
+            'A',
+            repair_message(&[peer.beacon_socket, local.beacon_socket])
+        ))
     );
     assert_eq!(node.direct_writes.remove(&'A'), Some(local.clone()));
     node.send_tick(deadline, Some('A'));
     assert_eq!(
         node.repair_write.take(),
-        Some(('A', repair_message(&[local.directory])))
+        Some(('A', repair_message(&[local.beacon_socket])))
     );
 
     // The active connection can restore the same record after expiry.
@@ -346,7 +349,10 @@ fn check_renewal() {
     node.send_tick(deadline + TICK_MS, Some('A'));
     assert_eq!(
         node.repair_write.take(),
-        Some(('A', repair_message(&[peer.directory, local.directory])))
+        Some((
+            'A',
+            repair_message(&[peer.beacon_socket, local.beacon_socket])
+        ))
     );
 }
 
@@ -354,16 +360,16 @@ fn check_pass_limits() {
     let mut node = Sender::default();
     node.slots.insert(LOCAL, None);
     node.store(LOCAL, contact(LOCAL, 1), 0);
-    let mut sockets = vec![node.slots[&LOCAL].as_ref().unwrap().record.directory];
+    let mut sockets = vec![node.slots[&LOCAL].as_ref().unwrap().record.beacon_socket];
     for code in 1000..1000 + MAX_PEERS as u32 {
         let id = char::from_u32(code).unwrap();
         let mut entry = contact(id, 1);
-        entry.directory = SocketAddr::new("2001:db8::1".parse().unwrap(), code as u16);
-        sockets.push(entry.directory);
+        entry.beacon_socket = SocketAddr::new("2001:db8::1".parse().unwrap(), code as u16);
+        sockets.push(entry.beacon_socket);
         node.slots.insert(id, None);
         node.store(id, entry.clone(), 0);
         node.admit(id, Outgoing);
-        node.outgoing.get_mut(&id).unwrap().checked_socket = Some(entry.directory);
+        node.outgoing.get_mut(&id).unwrap().checked_socket = Some(entry.beacon_socket);
     }
     let first = char::from_u32(1000).unwrap();
     let other = char::from_u32(1001).unwrap();

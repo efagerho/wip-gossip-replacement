@@ -1,3 +1,3 @@
 # Summary
 
-- [Gossip Replacement Design](gossip-replacement-design.md)
+- [Beacon - A Gossip Replacement](gossip-replacement-design.md)

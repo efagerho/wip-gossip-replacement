@@ -8,8 +8,8 @@ use simulation::{Network, experiment};
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
-    /// Total validators, including the newcomer.
-    #[arg(long, default_value_t = 2000, value_parser = clap::value_parser!(u16).range(2..=2000))]
+    /// Total Beacon nodes, counting active validators, backups, and the newcomer once each.
+    #[arg(long, default_value_t = 4000, value_parser = clap::value_parser!(u16).range(2..=4000))]
     validators: u16,
 
     /// Comma-separated bootstrap node counts (defaults to 1 through 4, up to the resident count).
@@ -60,7 +60,7 @@ fn main() {
     };
     let mut rng = Mt64::new(args.rng_seed);
     println!(
-        "{} validators, {} ms ticks, {} ms RTT, {} ms local processing per check, {} trials per seed count, RNG seed {}\n",
+        "{} Beacon sockets, {} ms ticks, {} ms RTT, {} ms local processing per check, {} trials per seed count, RNG seed {}\n",
         args.validators, args.tick_ms, args.rtt_ms, args.verify_ms, args.trials, args.rng_seed
     );
     println!(

@@ -1,3 +1,12 @@
+//! A trial starts when the newcomer dials its seeds. The other nodes already
+//! know one another's sockets, so only repairs that reach or advertise the
+//! newcomer can change the outcome. Residents keep independent repair timer
+//! phases and send successive chunks of a pass to the same recipient.
+//!
+//! The newcomer checks sockets concurrently as it learns them from repairs or
+//! direct publications. A check finishes when both dials complete. A later
+//! hint can reveal a socket earlier while its original check stays in flight.
+
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::time::Duration;
@@ -29,83 +38,164 @@ fn uniform_below(rng: &mut Mt64, upper: u64) -> u64 {
     }
 }
 
+// One message tag, two u16 counts, and six bytes per IPv4 socket.
+const IPV4_SOCKETS_PER_REPAIR: usize = (16 * 1024 - 5) / 6;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Repair {
+    StartPass,
+    FinishPass { recipient: usize },
+}
+
+fn choose_recipient(sender: usize, node_count: usize, rng: &mut Mt64) -> usize {
+    let index = uniform_below(rng, (node_count - 1) as u64) as usize;
+    if index < sender { index } else { index + 1 }
+}
+
+struct Checks {
+    started: Vec<bool>,
+    remaining: usize,
+    first_chunk_residents: usize,
+    // By when the newcomer will know every socket referred so far in each chunk.
+    last_socket: [Duration; 2],
+    last_verified: Duration,
+}
+
+impl Checks {
+    fn start(&mut self, peer: usize, socket_known: Duration, verified: Duration) {
+        debug_assert!(!self.started[peer]);
+        self.started[peer] = true;
+        self.remaining -= 1;
+        let chunk = usize::from(peer >= self.first_chunk_residents);
+        self.last_socket[chunk] = self.last_socket[chunk].max(socket_known);
+        self.last_verified = verified;
+    }
+
+    fn result_by(&self, now: Duration) -> Option<JoinTime> {
+        let all_sockets = self.last_socket[0].max(self.last_socket[1]);
+        (self.remaining == 0 && all_sockets <= now).then_some(JoinTime {
+            all_sockets,
+            all_verified: self.last_verified,
+        })
+    }
+}
+
 impl Network {
     pub fn cold_join(&self, seeds: usize, rng: &mut Mt64) -> JoinTime {
+        self.simulate_join(seeds, IPV4_SOCKETS_PER_REPAIR, rng)
+    }
+
+    fn simulate_join(&self, seeds: usize, capacity: usize, rng: &mut Mt64) -> JoinTime {
         let residents = self.validators - 1;
+        // Resident indices are in node-key order. The newcomer has a separate ID.
         let newcomer = residents;
         let rtt = Duration::from_millis(self.rtt_ms.into());
         let one_way = rtt / 2;
-        // Each of the two sequential dials takes one RTT for Retry, one RTT for the
-        // TLS handshake, then one one-way flight to deliver the dialer's ContactInfo.
+        // Each dial takes one RTT for return-path validation, one for authentication,
+        // and a one-way flight for the first ContactInfo. Local delay applies once per pair.
         let dial_time = rtt * 2 + one_way;
-        let verification_time = Duration::from_millis(self.verification_ms.into()) + dial_time * 2;
+        let check_time = Duration::from_millis(self.verification_ms.into()) + dial_time * 2;
         let tick_ns = u64::from(self.tick_ms) * 1_000_000;
         let tick = Duration::from_nanos(tick_ns);
 
         if seeds == residents {
-            // The newcomer already has every socket in its seed configuration.
             return JoinTime {
                 all_sockets: Duration::ZERO,
-                all_verified: verification_time,
+                all_verified: check_time,
             };
         }
 
-        // Every resident already knows every other resident. Until it verifies the
-        // newcomer, none of its repair sends can change either directory.
-        let mut deliveries = BinaryHeap::with_capacity(residents);
-        let mut checking_or_verified = vec![false; residents];
-        let mut introduced = seeds;
-        let mut last_check_finishes = verification_time;
-        let first_delivery = |ready: Duration, rng: &mut Mt64| {
-            // Sample the wait for the sender's next tick at activation. A fixed
-            // one-way delay preserves delivery order and the period between arrivals.
-            ready + Duration::from_nanos(uniform_below(rng, tick_ns)) + one_way
+        // All supported meshes fit in at most two IPv4 repair messages.
+        assert!(self.validators <= 2 * capacity);
+        let split = self.validators > capacity;
+        let newcomer_in_first =
+            !split || uniform_below(rng, self.validators as u64) < capacity as u64;
+        let first_chunk_residents = residents.min(capacity - usize::from(newcomer_in_first));
+        let mut checks = Checks {
+            started: vec![false; residents],
+            remaining: residents,
+            first_chunk_residents,
+            last_socket: [Duration::ZERO; 2],
+            last_verified: Duration::ZERO,
         };
-        for (seed, checking) in checking_or_verified.iter_mut().enumerate().take(seeds) {
-            *checking = true;
-            deliveries.push(Reverse((first_delivery(verification_time, rng), seed)));
+        let mut deliveries = BinaryHeap::with_capacity(residents);
+        let first_delivery = |ready: Duration, sender: usize, rng: &mut Mt64| {
+            let at = ready + Duration::from_nanos(uniform_below(rng, tick_ns)) + one_way;
+            // An established resident can be halfway through a pass when it verifies
+            // the newcomer. The recipient of that pass was chosen before verification.
+            let repair = if residents > capacity && uniform_below(rng, 2) == 1 {
+                Repair::FinishPass {
+                    recipient: choose_recipient(sender, residents, rng),
+                }
+            } else {
+                Repair::StartPass
+            };
+            Reverse((at, sender, repair))
+        };
+
+        // For split passes, sample seeds without replacement so their key ranks are unbiased.
+        let mut seed_pool: Vec<_> = (0..residents).collect();
+        for index in 0..seeds {
+            if split {
+                let pick = index + uniform_below(rng, (residents - index) as u64) as usize;
+                seed_pool.swap(index, pick);
+            }
+            let seed = seed_pool[index];
+            checks.start(seed, Duration::ZERO, check_time);
+            deliveries.push(first_delivery(check_time, seed, rng));
         }
 
-        while let Some(Reverse((now, sender))) = deliveries.pop() {
-            if introduced == residents {
-                // In a resident-initiated exchange the newcomer learns the socket
-                // from the first ContactInfo, before it completes the return dial.
-                let last_direct_socket = last_check_finishes - dial_time;
-                if last_direct_socket <= now {
+        let mut full_list_at = None;
+        while let Some(Reverse((now, sender, repair))) = deliveries.pop() {
+            if let Some(result) = checks.result_by(now) {
+                return result;
+            }
+
+            let (recipient, first) = match repair {
+                Repair::StartPass => (choose_recipient(sender, self.validators, rng), true),
+                Repair::FinishPass { recipient } => (recipient, false),
+            };
+            let next_repair = if split && first {
+                Repair::FinishPass { recipient }
+            } else {
+                Repair::StartPass
+            };
+            deliveries.push(Reverse((now + tick, sender, next_repair)));
+
+            let verified = now + check_time;
+            if recipient == newcomer {
+                if !split || !first {
+                    // A tail always follows a first chunk to this same newcomer.
                     return JoinTime {
-                        all_sockets: last_direct_socket,
-                        all_verified: last_check_finishes,
+                        all_sockets: now,
+                        all_verified: if checks.remaining == 0 {
+                            checks.last_verified
+                        } else {
+                            verified
+                        },
                     };
                 }
+                if full_list_at.is_none() {
+                    let tail_arrives = now + tick;
+                    full_list_at = Some(tail_arrives);
+                    for peer in 0..first_chunk_residents {
+                        if !checks.started[peer] {
+                            checks.start(peer, now, verified);
+                            if verified < tail_arrives {
+                                deliveries.push(first_delivery(verified, peer, rng));
+                            }
+                        }
+                    }
+                    // Hints also reveal sockets whose direct checks are still in flight.
+                    checks.last_socket[0] = checks.last_socket[0].min(now);
+                }
+            } else if first == newcomer_in_first && !checks.started[recipient] {
+                // Only the chunk containing the newcomer's key can trigger this dial.
+                checks.start(recipient, verified - dial_time, verified);
+                if full_list_at.is_none_or(|end| verified < end) {
+                    deliveries.push(first_delivery(verified, recipient, rng));
+                }
             }
-
-            // A verified resident has an outgoing connection to everyone except itself.
-            let index = uniform_below(rng, residents as u64) as usize;
-            let recipient = if index < sender { index } else { index + 1 };
-            if recipient == newcomer {
-                // One full IPv4 repair supplies all missing sockets. Checks already
-                // in flight retain their completion times; new checks run concurrently.
-                let all_verified = if introduced == residents {
-                    last_check_finishes
-                } else {
-                    now + verification_time
-                };
-                return JoinTime {
-                    all_sockets: now,
-                    all_verified,
-                };
-            }
-
-            if !checking_or_verified[recipient] {
-                checking_or_verified[recipient] = true;
-                introduced += 1;
-                last_check_finishes = now + verification_time;
-                deliveries.push(Reverse((
-                    first_delivery(last_check_finishes, rng),
-                    recipient,
-                )));
-            }
-            deliveries.push(Reverse((now + tick, sender)));
         }
         unreachable!("each seed starts a periodic repair timer")
     }
@@ -176,7 +266,7 @@ mod tests {
         );
 
         // Same first tick and recipient. The seed exchange now takes 155 ms longer,
-        // and the full directory spends 15.5 ms in transit on the established stream.
+        // and the full Beacon socket list spends 15.5 ms in transit on the established stream.
         let with_rtt = Network {
             rtt_ms: 31,
             ..network
@@ -193,6 +283,56 @@ mod tests {
     }
 
     #[test]
+    fn split_pass_delivers_the_remaining_sockets_one_tick_later() {
+        let network = Network {
+            validators: 6,
+            tick_ms: 250,
+            rtt_ms: 0,
+            verification_ms: 500,
+        };
+        // With three sockets per message, this seed chooses the newcomer for
+        // its first pass. No other resident finishes verification before its tail.
+        let join = network.simulate_join(1, 3, &mut Mt64::new(16));
+        let first = Duration::from_nanos(536_527_102);
+        assert_eq!(join.all_sockets, first + Duration::from_millis(250));
+        assert_eq!(
+            join.all_verified,
+            join.all_sockets + Duration::from_millis(500)
+        );
+    }
+
+    #[test]
+    fn checks_start_on_the_first_chunk_when_only_the_newcomer_is_in_the_tail() {
+        let network = Network {
+            validators: 4,
+            tick_ms: 250,
+            rtt_ms: 0,
+            verification_ms: 500,
+        };
+        // The newcomer sorts last. The first three entries cover every resident.
+        let join = network.simulate_join(1, 3, &mut Mt64::new(4));
+        let first = Duration::from_nanos(511_479_706);
+        assert_eq!(join.all_sockets, first);
+        assert_eq!(join.all_verified, first + Duration::from_millis(500));
+    }
+
+    #[test]
+    fn a_resident_dials_only_after_receiving_the_chunk_with_the_newcomer() {
+        let network = Network {
+            validators: 3,
+            tick_ms: 250,
+            rtt_ms: 0,
+            verification_ms: 500,
+        };
+        // The seed's first pass goes to the other resident. Only its tail
+        // contains the newcomer's key. The next pass goes to the newcomer.
+        let join = network.simulate_join(1, 2, &mut Mt64::new(5));
+        let first = Duration::from_nanos(517_579_112);
+        assert_eq!(join.all_sockets, first + Duration::from_millis(500));
+        assert_eq!(join.all_verified, first + Duration::from_millis(250 + 500));
+    }
+
+    #[test]
     fn full_push_keeps_a_pending_checks_deadline() {
         let network = Network {
             validators: 3,
@@ -201,7 +341,7 @@ mod tests {
             verification_ms: 0,
         };
         // The seed refers the newcomer to the other resident, then sends the
-        // newcomer its full directory one tick into the resident's 500 ms exchange.
+        // newcomer its full Beacon socket list one tick into the resident's 500 ms exchange.
         let join = network.cold_join(1, &mut Mt64::new(9));
         assert_eq!(
             join.all_verified - join.all_sockets,

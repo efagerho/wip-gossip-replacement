@@ -1,74 +1,86 @@
-# Gossip Replacement Design
+# Beacon, a replacement for gossip
 
-The proposed directory uses two push messages. A **publication** carries the
-dialer's own ContactInfo over mutually authenticated QUIC. **Repair** carries
-Directory listening sockets a peer can dial to discover other validators.
-Each validator keeps one live ContactInfo per known staked identity.
+We propose **Beacon**, a protocol in which nodes push updates on their own
+timers. This limits how much work a malicious peer can trigger. Each node sends
+its own ContactInfo record directly to every other node on the network. The
+mutually authenticated channel identifies the sender, so the record needs no
+separate signature.
+
+Beacon uses two message types.
+
+1. A **publication** carries the dialer's ContactInfo record over a mutually authenticated channel.
+2. A **repair** message carries socket addresses a peer can dial to discover other validators.
+
+Each validator keeps a live ContactInfo record for every known staked identity.
+If that identity has a backup, the validator keeps a separate record for it.
 
 ## 1. Building and maintaining the validator mesh
 
-Load the latest verified stake roster (up to 2,000 identities) from the ledger
-or a trusted checkpoint. On restart, use this cluster's saved sockets as dial
-hints until their owners republish. If the directory is empty, dial one or
-more configured staked seeds. Seeds follow the same protocol as other validators.
+Only staked nodes and their backups participate in Beacon.
+A validator loads the latest verified stake roster from the ledger or a trusted
+checkpoint. To join the network, a validator needs the address of just one
+participant.
 
-Validators use local timers and the last verified roster while Alpenglow is
-stalled. When the roster changes, drop ineligible records and connections and
-dial newly eligible peers with known addresses.
+When the stake roster changes, the validator drops connections to nodes and
+backups that are no longer eligible.
 
-### One outgoing and one incoming connection per peer
+### Connections
 
-A dials B and sends its own ContactInfo as the first message. B dials A's
-advertised Directory socket to send its own ContactInfo. Reuse an existing
-connection to the same peer and socket. Both connections stay open, and each
-validator pushes on the connection it dialed. In a full mesh of 2,000
-validators, each maintains **3,998 connections** (1,999 outgoing and 1,999
-incoming).
+A dials B and opens a reliable, ordered channel. Each peer authenticates the
+other's node key and verifies that both belong to the same cluster. Any transport
+that provides these guarantees can carry Beacon. A sends its own
+ContactInfo in the first message. After receiving it, B dials A back, opens a
+second authenticated channel, and sends its own ContactInfo. Both connections
+stay open. In a full mesh of 4,000 nodes (2,000 staked nodes and 2,000 backups),
+each validator maintains 7,998 connections.
 
-![Validator A opens a connection to validator B and sends its ContactInfo in the first packet. B independently dials A to send its own ContactInfo.](images/replacement-join.svg)
+![Validator A opens an authenticated channel to B and sends its ContactInfo first. B dials A to send its own ContactInfo.](images/beacon-join.svg)
+
+### Proposed transport
+
+The proposed transport uses QUIC v1 with Retry, mutual TLS 1.3, and the ALPN
+identifier `solana-beacon/1/<cluster>`. To form `<cluster>`, concatenate the
+32-byte genesis hash and the 32-byte network domain in that order, then encode
+the result in lowercase hexadecimal. The dialer sends all Beacon messages on
+one stream. Keepalive probes use PING frames and their
+ACKs. Disable early data, resumption, and migration. [Address validation](https://www.rfc-editor.org/rfc/rfc9000.html#section-8.1.2) · [Idle timeout](https://www.rfc-editor.org/rfc/rfc9000.html#section-10.1)
+
+Each peer proves possession of the Ed25519 node key in its TLS certificate
+with `CertificateVerify`. This authentication mechanism must eventually be
+replaced with a post-quantum mechanism. [Handshake](https://www.rfc-editor.org/rfc/rfc9001.html#section-4.1)
 
 ### Connection lifecycle
 
-Use QUIC v1 with Retry, mutual TLS 1.3 and ALPN `solana-directory/1/<cluster>`.
-Encode `<cluster>` as the lowercase hex of the 32-byte genesis hash followed
-by the 32-byte network domain. Disable early data, resumption and migration.
-Before address validation, cap bytes sent at bytes received. Both endpoints
-require a cheap, replay-resistant return-path check before public-key work.
-Bound concurrent handshakes and stagger retries.
-
-Each peer proves possession of the Ed25519 node key in its TLS certificate
-with `CertificateVerify`. A separate signer can construct the client or server
-input from the transcript hash. Before accepting directory messages, check
-the negotiated ALPN against the configured cluster and the peer's key against
-the stake roster. For a known peer or pinned seed, also require the expected
-key. During rollout, validators can publish on both listeners and verify each
-protocol independently.
+On an incoming connection, the validator verifies the return path before
+performing expensive cryptographic operations or allocating buffers. With QUIC,
+the validator uses Retry tokens for this check. Return-path validation protects
+against address spoofing and lets the validator rate-limit handshake operations
+by source IP address. It adds a round trip to connection setup.
 
 Each validator uses its local monotonic clock.
 
 | Timer | When it fires | Action |
 | --- | --- | --- |
-| Directory send tick | Every 250 ms | Queue due publications for up to 250 peers and at most one repair message. |
+| Beacon send tick | Every 250 ms | Queue due publications for up to 250 peers and at most one repair message. |
 | Handshake deadline | 5 s after admission starts | Release resources held by an incomplete handshake. |
-| QUIC keepalive | After 30 s of inactivity on an outgoing connection | Send a PING. Stagger probes across peers. An ACK confirms the current path. |
-| QUIC idle timeout | After 90 s idle at either endpoint | Close the connection. Stop advertising a socket whose verified path is down. Keep its live ContactInfo for redial. [QUIC idle timeout](https://www.rfc-editor.org/rfc/rfc9000.html#section-10.1) |
-| ContactInfo renewal | Every 2 min per outgoing peer | Resend the owner's current ContactInfo, even when its contents are identical. |
-| ContactInfo lease | 15 min after the last valid publication received from the owner | Remove the entry from lookup, dialing and repair. Only a valid owner publication resets the timer. A later socket hint can trigger a new check. |
+| ContactInfo renewal | Every 2 min for each outgoing peer | Resend the owner's current ContactInfo, even if it has not changed. |
+| ContactInfo lease | 15 min after the last valid publication from the owner | Remove the entry from lookup, dialing, and repair. Only a valid publication from the owner resets the timer. A later socket hint can trigger a new check. |
 
-If a peer publishes a new Directory socket, keep the working connection
-while verifying the new socket against the owner's identity. Advertise the
-new socket once verified.
+If a verified path goes down, stop advertising its socket and keep the peer's
+live ContactInfo for redialing. If a peer publishes a new Beacon socket, keep the
+working connection while verifying the new socket against the owner's identity.
+Advertise the new socket once verification succeeds.
 
-### Directory messages
+### Beacon messages
 
-The dialer writes consecutive wincode-encoded `DirectoryMessage` values to
-one ordered QUIC stream. The tag selects the payload, and its schema tells
+The dialer writes consecutive wincode-encoded `BeaconMessage` values to the
+authenticated channel. The tag identifies the payload type, whose schema tells
 the receiver where the next message begins.
 
 ```rust,ignore
 #[derive(SchemaWrite, SchemaRead)]
 #[wincode(tag_encoding = "u8")]
-enum DirectoryMessage {
+enum BeaconMessage {
     #[wincode(tag = 1)]
     Publication(ContactInfo),
     #[wincode(tag = 2)]
@@ -77,52 +89,43 @@ enum DirectoryMessage {
 ```
 
 Decode one value at a time with a **16 KiB limit per message**, including the
-tag. A stream read can contain part of a message or several messages. Check
-counts before allocating or scheduling work. Close the connection on an
-unknown tag, wrong direction, invalid count, oversized message or stream
-ending mid-message. [wincode reader API](https://docs.rs/wincode/0.6.3/wincode/config/fn.deserialize_from.html)
+tag. Close the connection if a message has an unknown tag or an invalid count,
+arrives in the wrong direction, or exceeds the size limit. Also close the
+connection if the channel ends mid-message. [wincode reader API](https://docs.rs/wincode/0.6.3/wincode/config/fn.deserialize_from.html)
 
-Limit reads to **64 KiB/s per authenticated peer with a 16 KiB burst**. Charge
-all bytes, including duplicates and invalid messages, across connections and
-reconnects. Pause reads when credit runs out. Bound reads and verification
-per peer and across the validator.
+Limit reads to **64 KiB/s per authenticated peer with a 16 KiB burst**. Count
+every byte toward that peer's limit across connections and reconnects, including
+bytes from duplicate or invalid messages.
 
-## 2. Broadcasting ContactInfos
+## 2. Broadcasting ContactInfo records
 
-### Sending ContactInfos
+### Sending ContactInfo records
 
-Send the current ContactInfo first on each new outgoing connection and resend
-it to each peer every **two minutes**. Reuse the encoded bytes until the
-contents change, then queue the updated ContactInfo for all dialed peers.
-Send to at most 250 peers per 250 ms directory tick. With all 1,999 peers
-writable, eight ticks queue a full broadcast within **two seconds**.
+A validator sends its ContactInfo when it opens a connection to a peer and
+refreshes the record every **two minutes**. A validator can send up to 250
+publications per 250 ms Beacon tick. With all connections writable, the validator
+can queue a refresh for all 1,999 peers in **8 ticks (2 seconds)**, or all
+3,999 peers in **16 ticks (4 seconds)** when every staked node has a backup.
 
-![A publishes its new port to B and C. B later pushes A's Directory socket to D so D can connect to A.](images/replacement-propagation.svg)
+![A refreshes its ContactInfo with B and C. B later pushes A's Beacon socket to D so D can connect to A.](images/beacon-propagation.svg)
 
-Repair lets other validators discover the owner's Directory socket and
-connect to receive its ContactInfo.
+Repair lets other validators discover the owner's Beacon socket. When a
+validator connects to that socket, the two peers exchange ContactInfo records.
 
-### Receiving ContactInfos
+### Receiving ContactInfo records
 
-1. Decode the service list as `ContactInfo`. Use the staked node key
-   authenticated by the incoming QUIC connection as the directory entry's key.
-2. Require 1–32 services in strictly increasing ID order, starting with
-   Directory (ID 0). Validate each socket.
-3. Apply valid publications in stream order on the owner's active incoming
-   connection. Discard pending updates from a superseded connection. Store
-   the record and reset its lease to 15 minutes from receipt, even for an
-   identical record. Check reachability for a new or changed Directory socket.
+If the receiving validator has never dialed the publisher, it validates the
+ContactInfo record before dialing the advertised Beacon address.
 
-![A valid publication from A renews the receiver's local ContactInfo lease.](images/replacement-caches.svg)
+If the validator has already dialed the publisher, it compares the advertised
+Beacon address with the address it dialed. If they differ, it dials the new
+address and closes the old connection once the attempt succeeds or fails.
+
+![The receiver keeps separate ContactInfo records for 2,000 staked nodes and up to 2,000 backups. A valid publication renews only the publisher's 15-minute lease.](images/beacon-caches.svg)
 
 ### Wire format
 
-The schemas use wincode's default fixed-width, little-endian integer encoding.
-IP addresses use their standard octet order. [wincode configuration](https://docs.rs/wincode/0.6.3/wincode/config/struct.Configuration.html)
-
 ```rust,ignore
-use wincode::{containers, len::UseIntLen, SchemaRead, SchemaWrite};
-
 #[derive(SchemaWrite, SchemaRead)]
 struct ContactInfo {
     #[wincode(with = "containers::Vec<_, UseIntLen<u8>>")]
@@ -130,14 +133,10 @@ struct ContactInfo {
 }
 ```
 
-### Service endpoints
-
-List 1–32 services in strictly increasing ID order, starting with Directory
+List 1–32 services in strictly increasing ID order, starting with Beacon
 (ID 0). Other service IDs remain unspecified.
 
 ```rust,ignore
-use std::net::{SocketAddrV4, SocketAddrV6};
-
 #[derive(SchemaWrite, SchemaRead)]
 struct Service {
     id: u8,
@@ -154,27 +153,12 @@ enum ServiceSocket {
 }
 ```
 
-## 3. Pushing verified Directory sockets
+## 3. Repair
 
-### One recipient at a time
+### Repair messages
 
-On each **250 ms** local tick, queue at most **one repair message**. Discard
-missed ticks. At the start of a pass, choose one recipient uniformly at random
-from authenticated, writable outgoing connections. Skip the tick if none are
-available. Peers cannot request repair or gain priority by sending hints.
-
-Walk the directory in validator-key order. Include the sender's own Directory
-socket and at most one socket per other staked validator. A peer's socket is
-eligible only while a working authenticated outbound path and a live
-ContactInfo from its owner both identify that socket.
-
-Fill each message within the size limit and the recipient's remaining byte
-credit. Advance the cursor only after queuing the message. Continue with the
-same recipient on subsequent ticks until the pass ends, then choose again.
-If the recipient disconnects or its path blocks, abandon the pass and sample
-again on a later tick.
-
-### Repair payload
+Repair messages group socket addresses by IP version. Each entry contains an
+IP address and a port.
 
 ```rust,ignore
 #[derive(SchemaWrite, SchemaRead)]
@@ -186,31 +170,61 @@ struct Repair {
 }
 ```
 
-Either address list may be empty. Together they hold at most 2,000 sockets.
-With full credit, a 2,000-socket directory fits in one message with up to
-364 IPv6 sockets (16,373 bytes). A 365th IPv6 socket in place of an IPv4
-socket raises the size to 16,385 bytes, one byte over the limit.
-An all-IPv6 pass sends 909 sockets on each of the first two ticks and 182
-on the third, for **36,015 bytes** in total.
+A 16 KiB repair message holds up to 2,729 IPv4 sockets. A full pass over
+2,000 eligible IPv4 sockets therefore takes one message. With 4,000 eligible
+IPv4 sockets, it takes two.
+
+### Encoded message sizes
+
+The **16,384-byte limit** applies to one wincode `BeaconMessage`,
+including its one-byte tag. A message can span several network packets, and a
+packet can carry parts of several messages. Packet sizes depend on the path MTU
+and transport headers.
+
+| Message | Address family | Maximum contents | Payload bytes | Complete message bytes |
+| --- | --- | ---: | ---: | ---: |
+| Publication (ContactInfo) | IPv4 only | 32 services | 257 | 258 |
+| Publication (ContactInfo) | IPv6 only | 32 services | 641 | 642 |
+| Repair | IPv4 only | 2,729 sockets | 16,378 | 16,379 |
+| Repair | IPv6 only | 909 sockets | 16,366 | 16,367 |
+
+For `v4` IPv4 entries and `v6` IPv6 entries, a complete publication takes
+`2 + 8 × v4 + 20 × v6` bytes. A complete repair message takes
+`5 + 6 × v4 + 18 × v6` bytes.
+
+### Beacon tick
+
+On each **250 ms** tick, queue at most **one repair message**.
+
+At the start of a repair pass, choose an authenticated, writable outgoing
+connection uniformly at random. Skip the tick if none are available.
+
+Walk the Beacon peer list in node-key order. Include the sender's own
+Beacon socket and at most one socket for each other participating node,
+including each backup under its own key. A peer's socket
+is eligible only while both a working, authenticated outgoing connection and
+the owner's live ContactInfo record identify that socket.
+
+Send to the same recipient on subsequent ticks until the pass ends. Then
+choose a recipient for the next pass.
 
 ### From hint to verified peer
 
-1. **B refers a socket to A.** A attributes it to B's authenticated connection.
-   Require a nonzero port and an address allowed by cluster policy. Skip A's
-   own socket and any already verified, queued, in flight or in backoff.
+1. **B sends A a socket hint.** A attributes the hint to B's authenticated connection.
 2. **A dials the socket.** A checks the return path, authenticates C as a
-   staked validator in the cluster and sends A's ContactInfo first.
+   staked validator in the cluster, and sends its own ContactInfo first.
 3. **C connects back.** After validating A's publication, C dials A's
-   advertised Directory socket and sends its own ContactInfo. A can forward
-   the socket once the return connection authenticates the same node key and
-   the live ContactInfo lists the Directory socket A dialed. The inbound
-   connection's source port is unsuitable as a hint.
+   advertised Beacon socket and sends its own ContactInfo.
 
-Coalesce hints by socket and back off failed dials. Bound queued candidates,
-concurrent checks and retries per referring identity and across the validator.
-Repeated unusable hints can reduce the referrer's local dial budget or
-temporarily suppress its hints. Timeouts can also reflect a partition.
-Apply penalties only to processing hints from that referrer.
+A can forward the socket once the return connection authenticates the same node
+key and the live ContactInfo lists the Beacon socket A dialed.
+
+Coalesce hints by socket and back off before retrying a failed dial. Limit
+queued candidates, concurrent checks, and retries both per referring identity
+and across the validator as a whole. If a referrer repeatedly sends unusable
+hints, the validator can reduce its local dial budget for that referrer or
+temporarily suppress the referrer's hints. Timeouts can also indicate a network
+partition. Apply any penalty only to the processing of hints from that referrer.
 
 <details>
 <summary>Example of forwarding a peer's socket after verification</summary>
@@ -223,98 +237,46 @@ Apply penalties only to processing hints from that referrer.
 
 ## 4. Traffic per validator
 
-### Encoded message sizes
+### Average per second
 
-The **16,384-byte limit** applies to one wincode `DirectoryMessage`,
-including its one-byte tag. QUIC can split a message across UDP datagrams or
-carry parts of several messages together. On-wire packet sizes also depend
-on the path MTU and transport headers.
+In the 4,000-node mesh, validators advertise four IPv4 services on average.
+Each node sends its ContactInfo to its 3,999 peers every 120 seconds. A repair
+pass sends all 4,000 Beacon sockets in two messages on consecutive 250 ms
+ticks, so each node sends two complete passes per second.
 
-| Message contents | Payload bytes | Complete message bytes |
-| --- | ---: | ---: |
-| Publication, one IPv4 Directory service | 9 | 10 |
-| Publication, one IPv6 Directory service | 21 | 22 |
-| Publication, two IPv4 services | 17 | **18** |
-| Publication, one IPv4 and one IPv6 service | 29 | 30 |
-| Publication, two IPv6 services | 41 | 42 |
-| Publication, 32 IPv4 services (IPv4-only maximum) | 257 | **258** |
-| Publication, 32 IPv6 services (maximum) | 641 | **642** |
-| Repair, 2,000 IPv4 sockets | 12,004 | **12,005** |
-| Repair, 909 IPv6 sockets | 16,366 | 16,367 |
-| Repair, 2 IPv4 and 909 IPv6 sockets (largest valid message) | 16,378 | **16,379** |
-
-For `v4` IPv4 entries and `v6` IPv6 entries, a complete publication takes
-`2 + 8 × v4 + 20 × v6` bytes. A complete repair takes
-`5 + 6 × v4 + 18 × v6` bytes.
-
-### Steady state
-
-Assume 2,000 validators with two IPv4 services each, including Directory.
-Each validator sends four full-directory repairs per second.
-
-| Per-validator traffic | Outbound | Inbound |
-| --- | --- | --- |
-| Two-minute ContactInfo renewal | 35,982 bytes / 120 s = **299.85 bytes/s** or **2.4 kbit/s** | Same when all peers renew |
-| Socket repair | 4 × 12,005 = **48,020 bytes/s** or **384.2 kbit/s** | Same on average |
-| One local endpoint change | **35,982 bytes** across 1,999 peers | **18 bytes** per receiving peer |
-| All connections idle | **≈67 PINGs/s** on outgoing and **≈67 ACKs/s** on incoming connections | **≈67 of each per second** |
-
-With stable endpoints, publication and repair average **48,319.85 bytes/s**
-(**0.387 Mbit/s**) each way per validator.
-These application rates exclude headers, keepalives, reachability checks,
-handshakes and retransmissions. The idle row assumes one ACK per PING.
-
-A tick with 250 publications and one full repair sends **16,505 bytes** in
-the two-service IPv4 example.
-
-### Maximum outbound traffic per validator
-
-At four ticks per second, each tick can send up to 250 publications of 32
-services each and one repair. Using the largest valid messages for each
-address-family case gives these application traffic bounds.
-
-| Address families | Bytes per tick (publications + repair) | Bytes/s | Approx. Mbit/s |
+| Message | Bytes per message | Messages per second | Bytes sent per second |
 | --- | ---: | ---: | ---: |
-| IPv4 only | 250 × 258 + 12,005 = **76,505** | 306,020 | **2.45** |
-| IPv4 and IPv6 allowed | 250 × 642 + 16,379 = **176,879** | 707,516 | **5.66** |
+| ContactInfo renewal, four IPv4 services | 2 + 4 × 8 = 34 | 3,999 / 120 | 1,133.05 |
+| First repair message, 2,729 IPv4 sockets | 5 + 2,729 × 6 = 16,379 | 2 | 32,758 |
+| Second repair message, 1,271 IPv4 sockets | 5 + 1,271 × 6 = 7,631 | 2 | 15,262 |
+| **Total** | | | **49,153.05** |
 
-Share 16 KiB of credit per peer per tick across both connections and pace
-total wire egress, including headers, handshakes and retransmissions, under
-**16 Mbit/s**.
+### Maximum per tick
 
-### Restart and cold discovery
+On the busiest tick, the sender transmits 250 publications with 32 IPv6
+services each and one maximum-size repair message.
 
-A full rejoin takes 1,999 handshakes in each direction and exchanges
-**35,982 bytes** of first publications each way (71,964 bytes in total).
-If one successful client and one successful server handshake together cost
-the restarting validator *H* outbound bytes including Retry, successful
-handshakes account for **1,999 × H** of egress. Each KiB of *H* adds
-**2,046,976 bytes** (2.05 MB). Count failed attempts separately.
+| Message | Bytes per message | Messages per tick | Bytes sent per tick |
+| --- | ---: | ---: | ---: |
+| ContactInfo publication, 32 IPv6 services | 2 + 32 × 20 = 642 | 250 | 160,500 |
+| Repair, 909 IPv6 sockets and 2 IPv4 sockets | 5 + 909 × 18 + 2 × 6 = 16,379 | 1 | 16,379 |
+| **Total** | | | **176,879** |
 
-A newcomer can learn every IPv4 socket from one fully connected peer's repair
-message. It still needs a verified ContactInfo from each owner.
+## 5. Cold discovery
 
-### Simulated time to a full directory
+The mesh has 4,000 IPv4 Beacon sockets across 2,000 staked nodes and 2,000
+online backups, including the newcomer. The other nodes already know one another.
+Times are measured from the first seed dial, assuming a 100 ms round-trip time
+and zero local processing delay.
 
-Start the clock when the newcomer dials its seeds. The other 1,999 validators
-are healthy and have complete IPv4 directories. Each chooses one recipient
-uniformly at random per 250 ms tick. Validators start their timers at
-independently sampled offsets within that interval. The experiment assumes
-a symmetric **100 ms RTT** between every pair. A repair takes **50 ms** to arrive.
+### Simulated time to a complete Beacon peer list
 
-Seed connections and subsequent socket checks run concurrently. For each fresh
-dial the model allows one RTT for Retry, one RTT for the handshake, and half an
-RTT for the first ContactInfo to arrive. The dial and return dial together take
-**500 ms**, with zero local processing delay. After that exchange a resident
-can forward the newcomer's socket or choose it as a repair recipient.
-Handshake limits, failures and backoff can extend these times.
-
-| Seeds contacted at startup | Median to all sockets | Median to all verified ContactInfos | 95th percentile to all verified |
+| Seeds contacted at startup | Time to discover all sockets (median) | Time to verify all ContactInfo records (median) | Time to verify all records (95th percentile) |
 | ---: | ---: | ---: | ---: |
-| 1 | 4.89 s | 5.39 s | 6.51 s |
-| 2 | 4.48 s | 4.98 s | 6.09 s |
-| 3 | 4.21 s | 4.71 s | 5.85 s |
-| 4 | 4.05 s | 4.55 s | 5.67 s |
+| 1 | 8.08 s | 8.58 s | 10.45 s |
+| 2 | 7.42 s | 7.92 s | 9.83 s |
+| 3 | 7.06 s | 7.56 s | 9.44 s |
+| 4 | 6.77 s | 7.27 s | 9.16 s |
 
 Each row covers 10,000 simulated joins. Run `cargo run --release --locked`
-from the repository root to reproduce the table.
+from the repository root to reproduce the table with the default RNG seed of 42.
