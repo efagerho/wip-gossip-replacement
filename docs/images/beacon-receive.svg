@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="528" viewBox="0 0 720 528" role="img" aria-labelledby="title desc">
+  <title id="title">Processing a ContactInfo publication</title>
+  <desc id="desc">A valid publication on A’s current incoming connection replaces A’s stored record and resets its 15-minute lease. The receiver then compares A’s Beacon socket with the one it has verified or is verifying. If they are the same, it does nothing. If it has no socket yet, it dials the advertised socket. If the socket differs, it dials the new socket and keeps the old connection. When the new socket verifies, it closes the old connection. When the dial fails, it keeps the old connection.</desc>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #172033; text-anchor: middle; }
+    .name { font-size: 19px; font-weight: 650; }
+    .box { font-size: 16px; font-weight: 650; }
+    .detail { font-size: 15px; fill: #475569; }
+    .flow { fill: none; stroke: #2563eb; stroke-width: 2; stroke-linejoin: round; }
+  </style>
+  <rect width="720" height="528" rx="10" fill="#fff"/>
+
+  <rect x="110" y="16" width="500" height="64" rx="7" fill="#eff6ff" stroke="#64748b"/>
+  <text x="360" y="43" class="name">Valid publication from A</text>
+  <text x="360" y="66" class="detail">Arrives on A’s current incoming connection.</text>
+  <path class="flow" d="M360 80 V108 M354 98 L360 108 L366 98"/>
+
+  <rect x="110" y="110" width="500" height="64" rx="7" fill="#f1f5f9" stroke="#64748b"/>
+  <text x="360" y="137" class="name">Replace A’s stored record</text>
+  <text x="360" y="160" class="detail">Reset A’s 15-minute lease.</text>
+  <path class="flow" d="M360 174 V202 M354 192 L360 202 L366 192"/>
+
+  <rect x="110" y="204" width="500" height="64" rx="7" fill="#dbeafe" stroke="#64748b"/>
+  <text x="360" y="231" class="name">Compare A’s Beacon socket</text>
+  <text x="360" y="254" class="detail">With the socket verified, or being verified, for A.</text>
+
+  <path class="flow" d="M360 268 V284 H125 V318 M119 308 L125 318 L131 308"/>
+  <path class="flow" d="M360 284 V318 M354 308 L360 318 L366 308"/>
+  <path class="flow" d="M360 284 H595 V318 M589 308 L595 318 L601 308"/>
+  <text x="160" y="304" class="detail">Same</text>
+  <text x="406" y="304" class="detail">None yet</text>
+  <text x="640" y="304" class="detail">Different</text>
+
+  <rect x="20" y="320" width="210" height="64" rx="7" fill="#f1f5f9" stroke="#64748b"/>
+  <text x="125" y="358" class="box">Do nothing</text>
+  <rect x="255" y="320" width="210" height="64" rx="7" fill="#dcfce7" stroke="#64748b"/>
+  <text x="360" y="358" class="box">Dial the socket</text>
+  <rect x="490" y="320" width="210" height="64" rx="7" fill="#dcfce7" stroke="#64748b"/>
+  <text x="595" y="347" class="box">Dial the new socket</text>
+  <text x="595" y="370" class="detail">Keep the old connection.</text>
+
+  <path class="flow" d="M595 384 V400 H352 V430 M346 420 L352 430 L358 420"/>
+  <path class="flow" d="M595 400 V430 M589 420 L595 430 L601 420"/>
+  <text x="386" y="420" class="detail">Fails</text>
+  <text x="638" y="420" class="detail">Verifies</text>
+
+  <rect x="240" y="432" width="225" height="50" rx="7" fill="#f1f5f9" stroke="#64748b"/>
+  <text x="352" y="463" class="box">Keep the old connection</text>
+  <rect x="480" y="432" width="220" height="50" rx="7" fill="#f1f5f9" stroke="#64748b"/>
+  <text x="590" y="463" class="box">Close the old connection</text>
+
+  <text x="360" y="510" class="detail">Every dial passes the dial limits in section 6.</text>
+</svg>

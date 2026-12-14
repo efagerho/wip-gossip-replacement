@@ -10,6 +10,7 @@ const MAX_PEERS: usize = 1999;
 const PUBLICATIONS_PER_TICK: usize = 250;
 const MESSAGE_TAG_BYTES: usize = 1;
 const REPAIR_OVERHEAD: usize = MESSAGE_TAG_BYTES + 4; // Two socket counts.
+const REPAIR_COPY_RATE: u64 = 250; // Bytes per second.
 const LOCAL: char = 'B';
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +39,23 @@ struct OutgoingPeer {
     blocked: bool,
 }
 
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Direct, // Publications and snapshot updates.
+    Repair,
+}
+use Kind::{Direct, Repair};
+
+impl Kind {
+    // Bytes per second and burst in bytes.
+    fn limit(self) -> (u64, u64) {
+        match self {
+            Direct => (16, 2_048),
+            Repair => (256, 73_728),
+        }
+    }
+}
+
 struct ReadBudget {
     last_ms: u64,
     // Measure credit in thousandths of a byte so short refills retain their fraction.
@@ -50,7 +68,9 @@ struct Sender {
     slots: BTreeMap<char, Option<CachedEntry>>,
     incoming: BTreeMap<char, u64>,
     outgoing: BTreeMap<char, OutgoingPeer>,
-    read_budgets: BTreeMap<char, ReadBudget>,
+    read_budgets: BTreeMap<(char, Kind), ReadBudget>,
+    // Our copy of each recipient's repair budget. It survives reconnects.
+    repair_sent: BTreeMap<char, ReadBudget>,
     next_tick: u64,
     // Recipient and last visited key of a pass spanning multiple ticks.
     pass: Option<(char, Option<char>)>,
@@ -60,17 +80,27 @@ struct Sender {
 }
 
 impl Sender {
-    fn permitted_read(&mut self, peer: char, side: Side, now_ms: u64, requested: usize) -> usize {
+    fn permitted_read(
+        &mut self,
+        peer: char,
+        side: Side,
+        kind: Kind,
+        now_ms: u64,
+        requested: usize,
+    ) -> usize {
         if !self.connected(peer, side) {
             return 0;
         }
-        let capacity = MAX_MESSAGE_BYTES as u64 * 1000;
-        let budget = self.read_budgets.entry(peer).or_insert(ReadBudget {
+        let (rate, burst) = kind.limit();
+        let capacity = burst * 1000;
+        // The budget belongs to the identity, so it survives reconnects.
+        let budget = self.read_budgets.entry((peer, kind)).or_insert(ReadBudget {
             last_ms: now_ms,
             credit: capacity,
         });
-        let elapsed = (now_ms - budget.last_ms).min(TICK_MS);
-        budget.credit = capacity.min(budget.credit + elapsed * 65_536);
+        // One byte per second adds one thousandth of a byte per millisecond.
+        let elapsed = now_ms - budget.last_ms;
+        budget.credit = capacity.min(budget.credit + elapsed * rate);
         budget.last_ms = now_ms;
         let allowed = requested.min((budget.credit / 1000) as usize);
         budget.credit -= allowed as u64 * 1000;
@@ -131,6 +161,45 @@ impl Sender {
         }
     }
 
+    // The socket that a repair pass may list for this key.
+    fn eligible(&self, key: char, now: u64) -> Option<SocketAddr> {
+        let cached = self.slots.get(&key)?.as_ref()?;
+        let socket = cached.record.beacon_socket;
+        let checked = key == LOCAL
+            || (now - cached.stored_at_ms < LEASE_MS
+                && self
+                    .outgoing
+                    .get(&key)
+                    .is_some_and(|path| path.checked_socket == Some(socket)));
+        checked.then_some(socket)
+    }
+
+    // An upper bound on the bytes of one complete pass.
+    fn pass_bytes(&self, now: u64) -> usize {
+        let sockets: usize = self
+            .slots
+            .keys()
+            .filter_map(|&key| self.eligible(key, now))
+            .map(|socket| if socket.is_ipv4() { 6 } else { 18 })
+            .sum();
+        let per_message = MAX_MESSAGE_BYTES - REPAIR_OVERHEAD - 18;
+        sockets + REPAIR_OVERHEAD * (sockets / per_message + 1)
+    }
+
+    // Bytes of repair that the recipient's budget still covers, by our count.
+    fn repair_credit(&mut self, peer: char, now_ms: u64) -> &mut ReadBudget {
+        let capacity = Repair.limit().1 * 1000;
+        let budget = self.repair_sent.entry(peer).or_insert(ReadBudget {
+            last_ms: now_ms,
+            credit: capacity,
+        });
+        // Refill a little slower than the recipient does.
+        let elapsed = now_ms - budget.last_ms;
+        budget.credit = capacity.min(budget.credit + elapsed * REPAIR_COPY_RATE);
+        budget.last_ms = now_ms;
+        budget
+    }
+
     fn send_tick(&mut self, now: u64, sampled_peer: Option<char>) {
         if now < self.next_tick {
             return;
@@ -151,6 +220,15 @@ impl Sender {
         if peer.blocked || peer.last_sent.is_none() {
             return;
         }
+        // A real sender samples only among recipients that can afford the pass.
+        let needed = if last_key.is_none() {
+            self.pass_bytes(now)
+        } else {
+            0
+        };
+        if self.repair_credit(id, now).credit < needed as u64 * 1000 {
+            return;
+        }
         let direct_bytes = self
             .direct_writes
             .get(&id)
@@ -159,29 +237,30 @@ impl Sender {
         let mut sockets = Vec::new();
         let lower_bound = last_key.map_or(Unbounded, Excluded);
         let mut last_visited = last_key;
-        for (&key, slot) in self.slots.range((lower_bound, Unbounded)) {
-            if let Some(cached) = slot
-                .as_ref()
-                .filter(|c| key == LOCAL || now - c.stored_at_ms < LEASE_MS)
-            {
-                let entry = &cached.record;
-                let checked = key == LOCAL
-                    || self
-                        .outgoing
-                        .get(&key)
-                        .is_some_and(|path| path.checked_socket == Some(entry.beacon_socket));
-                if checked {
-                    let bytes = if entry.beacon_socket.is_ipv4() { 6 } else { 18 };
-                    if direct_bytes + size + bytes > MAX_MESSAGE_BYTES {
-                        self.pass = Some((id, last_visited));
-                        break;
-                    }
-                    size += bytes;
-                    sockets.push(entry.beacon_socket);
+        let keys: Vec<char> = self
+            .slots
+            .range((lower_bound, Unbounded))
+            .map(|(&key, _)| key)
+            .collect();
+        for key in keys {
+            if let Some(socket) = self.eligible(key, now) {
+                let bytes = if socket.is_ipv4() { 6 } else { 18 };
+                if direct_bytes + size + bytes > MAX_MESSAGE_BYTES {
+                    self.pass = Some((id, last_visited));
+                    break;
                 }
+                size += bytes;
+                sockets.push(socket);
             }
             last_visited = Some(key);
         }
+        // Abandon the pass if our copy cannot cover this message.
+        let copy = self.repair_credit(id, now);
+        if copy.credit < size as u64 * 1000 {
+            self.pass = None;
+            return;
+        }
+        copy.credit -= size as u64 * 1000;
         if !sockets.is_empty() {
             assert!(
                 self.repair_write
@@ -390,6 +469,38 @@ fn check_pass_limits() {
     assert_eq!(node.repair_write.take().unwrap().0, other);
 }
 
+fn check_repair_copy() {
+    let mut node = Sender::default();
+    for owner in [LOCAL, 'A'] {
+        node.slots.insert(owner, None);
+        node.store(owner, contact(owner, 1), 0);
+    }
+    let connect = |node: &mut Sender| {
+        node.admit('A', Outgoing);
+        let peer = node.outgoing.get_mut(&'A').unwrap();
+        peer.last_sent = Some((1, 0));
+        peer.checked_socket = Some(contact('A', 1).beacon_socket);
+    };
+    connect(&mut node);
+    // A pass over two IPv4 sockets takes 17 bytes from a full copy.
+    node.send_tick(0, Some('A'));
+    assert_eq!(node.repair_write.take().unwrap().1.len(), 17);
+    assert_eq!(node.repair_sent[&'A'].credit, (73_728 - 17) * 1000);
+
+    // An empty copy rules the recipient out, also after a reconnect.
+    node.repair_sent.get_mut(&'A').unwrap().credit = 0;
+    node.disconnect('A', Outgoing);
+    connect(&mut node);
+    node.next_tick = 0;
+    node.send_tick(0, Some('A'));
+    assert!(node.repair_write.is_none());
+
+    // 250 ms refill 62.5 bytes, enough for the 17-byte pass.
+    node.send_tick(250, Some('A'));
+    assert_eq!(node.repair_write.take().unwrap().1.len(), 17);
+    assert_eq!(node.repair_sent[&'A'].credit, 62_500 - 17_000);
+}
+
 fn check_full_mesh_publication() {
     let mut node = Sender::default();
     node.slots.insert(LOCAL, None);
@@ -418,6 +529,7 @@ fn main() {
     check_repair();
     check_renewal();
     check_pass_limits();
+    check_repair_copy();
     check_full_mesh_publication();
 
     let mut node = Sender::default();
@@ -426,28 +538,24 @@ fn main() {
         node.admit(peer, Incoming(1));
         node.admit(peer, Outgoing);
     }
-    assert_eq!(
-        node.permitted_read('A', Incoming(1), 0, 2 * MAX_MESSAGE_BYTES),
-        MAX_MESSAGE_BYTES
-    );
+    let read = |node: &mut Sender, peer, side, kind, now| {
+        node.permitted_read(peer, side, kind, now, 1 << 20)
+    };
+    // Each kind starts with its own full burst.
+    assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 0), 2_048);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 0), 73_728);
+    // A reconnect keeps the spent budgets.
     node.disconnect('A', Incoming(1));
     node.admit('A', Incoming(1));
-    assert_eq!(node.permitted_read('A', Outgoing, 0, 1), 0);
-    assert_eq!(
-        node.permitted_read('A', Incoming(1), 125, MAX_MESSAGE_BYTES),
-        MAX_MESSAGE_BYTES / 2
-    );
-    assert_eq!(node.permitted_read('A', Incoming(1), 125, 1), 0);
-    assert_eq!(
-        node.permitted_read('C', Incoming(1), 125, MAX_MESSAGE_BYTES),
-        MAX_MESSAGE_BYTES
-    );
-    assert_eq!(
-        node.permitted_read('U', Incoming(1), 125, MAX_MESSAGE_BYTES),
-        0
-    );
-    assert_eq!(
-        node.permitted_read('A', Incoming(1), 10_000, 2 * MAX_MESSAGE_BYTES),
-        MAX_MESSAGE_BYTES
-    );
+    assert_eq!(read(&mut node, 'A', Outgoing, Direct, 0), 0);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 125), 2);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 125), 32);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 125), 0);
+    assert_eq!(read(&mut node, 'C', Incoming(1), Direct, 125), 2_048);
+    assert_eq!(read(&mut node, 'U', Incoming(1), Direct, 125), 0);
+    // Empty budgets refill in 128 and 288 seconds.
+    assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 10_125), 160);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 10_125), 2_560);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 138_125), 2_048);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 298_125), 73_728);
 }
