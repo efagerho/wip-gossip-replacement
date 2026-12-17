@@ -64,10 +64,11 @@ The roster is the set of node identities that Solana admits to consensus
 under SIMD-0357. It holds at most 2,000 staked identities for an epoch. Beacon
 takes the roster from the validator's existing stake tracking.
 
-**Node keys.** Beacon expects every vote account to hold a Falcon public key.
-That key is the identity's node key in this document. A peer authenticates as
-a roster identity by proving possession of the matching private key, and a
-vote account without a Falcon key cannot take part.
+**Node keys.** Beacon expects every vote account to hold a post-quantum
+public key. That key is the identity's node key in this document. Two peers
+set up their authenticated channel by each proving possession of the private
+key that matches its node key. A vote account without such a key cannot take
+part. The protocol does not depend on the signature algorithm.
 
 **Roster size.** Near an epoch boundary the roster holds the identities of
 two epochs, so Beacon admits at most 8,000 identities. If stake tracking ever
@@ -289,7 +290,7 @@ gives other modules nothing.
 Beacon dials and verifies only the Beacon socket. A record can therefore name
 a service socket that its owner does not control. A module that connects to
 a service socket over QUIC authenticates the peer during its own handshake,
-so it can tell. Every QUIC module authenticates the same Falcon node key that
+so it can tell. Every QUIC module authenticates the same node key that
 Beacon does, and the key must be the one of the record's owner. Every such
 module reports the result to Beacon.
 
@@ -627,7 +628,7 @@ design accepts it.
   sources.
 - **The accepting side signs first.** TLS 1.3 makes the accepting side sign
   before the dialer proves anything, so each admitted handshake costs a key
-  exchange and a Falcon signature. The handshake limits bound how often this
+  exchange and a signature. The handshake limits bound how often this
   happens and cannot remove it.
 - **Anyone can learn which identity uses a socket.** The accepting side
   presents its certificate before the dialer authenticates, so any host that
@@ -671,7 +672,7 @@ Neither attack is new, and neither is the cheapest of its kind.
 - **Response to a mismatch.** Section 2 sets only the minimum. No rule says
   whether a mismatch counts against the owner, or how many mismatches a
   record may collect before Beacon drops it.
-- **Several vote accounts for one identity.** No rule says which Falcon key
+- **Several vote accounts for one identity.** No rule says which node key
   authenticates a node identity that has more than one vote account.
 
 ### Not yet verified

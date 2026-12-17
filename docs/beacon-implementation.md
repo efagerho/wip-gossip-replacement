@@ -342,13 +342,15 @@ What each limit means and where its value comes from:
 - **Incremental snapshots.** Agave announces at most one.
 - **Return token.** The token must hold an address, an expiry time, and an
   authentication tag. The maximum leaves room for all three.
-- **Handshake messages.** The largest items are the 1,184-byte key share and
-  a certificate with an 897-byte Falcon key. Signed with Falcon, such a
-  certificate is about 1,800 bytes, so 4,096 bytes holds any one message
-  twice over. A peer's whole handshake is a hello, a certificate, a 666-byte
-  signature, and a short finished message, about 4,200 bytes. 8,192 bytes
-  holds it and matches the buffer for one pending attempt. A peer
-  authenticates with its own key, so it sends one certificate and no chain.
+- **Handshake messages.** The node key's algorithm is not fixed, so the
+  limits assume a public key of at most 1,200 bytes and a proof of possession
+  of at most 1,100 bytes. A certificate that holds the key and one proof is
+  then about 2,550 bytes, and the dialer's hello with its 1,184-byte key
+  share is about 1,350, so 4,096 bytes holds any one message. A peer's whole
+  handshake is a hello, a certificate, a proof, and a short finished message,
+  about 5,050 bytes. 8,192 bytes holds it and matches the buffer for one
+  pending attempt. A peer authenticates with its own key, so it sends one
+  certificate and no chain.
 
 **For each peer.** These bound the connections and the state that one roster
 identity can hold.
@@ -726,7 +728,7 @@ post-quantum.
 | TLS | 1.3, with both peers authenticated |
 | Key exchange | ML-KEM-768 alone, with no classical group |
 | Cipher suite | `TLS_AES_256_GCM_SHA384` |
-| Signature | Falcon-512 with padded, fixed-length signatures |
+| Node key | One post-quantum algorithm for every validator, not yet chosen |
 | ALPN identifier | `solana-beacon/1/<cluster>` |
 | Address validation | A Retry, or a return token |
 | Streams | One unidirectional stream from the dialer for all Beacon messages |
@@ -744,31 +746,32 @@ handshake fails before either side signs.
 The keepalive interval is a third of the idle timeout, so one lost keepalive
 does not close the connection.
 
-Offer and accept only the key exchange, cipher suite, and signature scheme in
-the table. A peer that offers anything else fails the handshake, so no attacker
+Offer and accept only the key exchange, cipher suite, and node key algorithm
+in the table. A peer that offers anything else fails the handshake, so no attacker
 can negotiate a connection down to a classical algorithm.
 
 ### Authentication
 
-Each peer presents a certificate that carries its Falcon public key and proves
-possession of the private key with a Falcon signature in `CertificateVerify`.
-The accepting side looks the public key up in the stake roster, as protocol
-section 1 describes. The dialer does the same and, when it expects a particular
+Each peer presents a certificate that carries its node key and proves
+possession of the private key during the handshake. With a signature key the
+proof is a signature in `CertificateVerify`. With a KEM key, such as ML-KEM,
+the peer proves possession by decapsulating a ciphertext made for its key.
+The accepting side looks the public key up in the stake roster, as [protocol
+section 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) describes. The dialer does the same and, when it expects a particular
 identity, requires that identity's key. [Handshake](https://www.rfc-editor.org/rfc/rfc9001.html#section-4.1)
 
 A TLS library with a custom certificate verifier lets the verifier accept any
-`CertificateVerify` signature. Both sides must verify the Falcon signature
-against the key in the certificate, then check that the key is on the stake
-roster.
+proof. Both sides must verify the proof against the key in the certificate,
+then check that the key is on the stake roster.
 
 Accept one certificate and no chain. Reject a handshake message over the
 limit for one message, and close the connection once a peer's handshake
 messages exceed the limit for their total. Section 1 gives both. In Quinn, `TransportConfig::crypto_buffer_size` sets the
 total.
 
-TLS has no assigned signature scheme for Falcon, and no certificate encoding
-for a Falcon key is standardised. Both are open, and every implementation must
-use the same choice.
+The algorithm of the node key, its code point in TLS, and the encoding of
+the key in a certificate are open. Every implementation must use the same
+choice.
 
 ### Handshake size
 
@@ -776,8 +779,8 @@ use the same choice.
 | --- | ---: |
 | ML-KEM-768 key share from the dialer | 1,184 |
 | ML-KEM-768 ciphertext from the accepting side | 1,088 |
-| Falcon-512 public key | 897 |
-| Falcon-512 padded signature | 666 |
+| Node public key, assumed | At most 1,200 |
+| Proof of possession, assumed | At most 1,100 |
 
 - **The dialer's first flight spans two Initial packets.** Its key share alone
   nearly fills one 1,200-byte packet. Section 1 sizes the limit on Initial
@@ -786,7 +789,7 @@ use the same choice.
   ciphertext, a certificate, and a signature. It sends them only to a
   validated source, which a Retry or a return token provides.
 - **Benchmark with these algorithms.** The benchmark in section 1 must
-  measure the handshake with ML-KEM-768 and Falcon-512.
+  measure the handshake with ML-KEM-768 and the chosen node key algorithm.
 
 ### Tokens
 
@@ -1024,8 +1027,10 @@ open issues of the protocol itself.
   narrows what one roster identity makes known.
 - **Destination ports.** A dial can target any port, including those of
   well-known UDP services.
-- **Falcon in TLS.** The signature scheme code point and the certificate
-  encoding for a Falcon key are not chosen.
+- **Node key algorithm.** The algorithm of the node key, its code point in
+  TLS, and its certificate encoding are not chosen. The handshake size limits
+  assume a key of at most 1,200 bytes and a proof of at most 1,100 bytes,
+  which ML-KEM-768 meets.
 
 ### Residual risks of the fixes
 
