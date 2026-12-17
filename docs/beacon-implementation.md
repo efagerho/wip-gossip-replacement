@@ -398,8 +398,9 @@ What each limit means and where its value comes from:
   bucket for new Beacon sockets. 10 minutes allows that wait twice.
 - **Queued candidates and dial window.** Bound the hints from one referrer
   that wait for a dial and the hint dials that are open for it at once. At
-  most `M` hints can be useful, so neither needs to exceed `M`. An honest
-  seed doubles its window every round trip and reaches 4,000 dials in eight
+  most `M` hints can be useful, so neither needs to exceed `M`. A referrer
+  whose hints verify doubles its window every round trip. The pass that
+  reaches a newcomer leaves it about 2,000 sockets to dial, which takes seven
   round trips.
 - **Hint tokens in one prefix.** The share of a prefix's hint tokens that one
   referrer's hints can hold at once. With 2 of the 8 tokens for each peer,
@@ -961,7 +962,8 @@ publications.
   unsent message keeps it out of the choice until the message drains.
 - **No repair on connect.** Only the tick starts a pass, and it chooses the
   recipient at random. A new connection must not trigger a pass, or a peer
-  that reconnects in a loop would claim every pass.
+  that reconnects in a loop would claim every pass. [Protocol section 6](gossip-replacement-design.md#6-cold-discovery)
+  describes how a newcomer joins without one.
 
 ### Penalising a referrer
 

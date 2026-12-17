@@ -38,8 +38,9 @@ and the requirements on the transport.
    of validators ends up with two connections, one for each direction.
 4. **Repair.** Each validator regularly sends one peer the Beacon sockets of
    all the peers it has verified. The receiver dials the sockets it does not
-   know, and each dial repeats steps 2 and 3. A newcomer discovers the whole
-   mesh this way from a single seed.
+   know, and each dial repeats steps 2 and 3. A seed does not hand a newcomer
+   a list. It spreads the newcomer's socket through repair, and the mesh
+   dials the newcomer.
 5. **Renewal.** Each validator resends its ContactInfo to every peer at a
    fixed interval, and at once when the record changes. A record that is not
    renewed expires, so a validator that stops drops out of its peers' lists.
@@ -564,6 +565,30 @@ The mesh has 4,000 IPv4 Beacon sockets across 2,000 staked nodes and 2,000
 online backups, including the newcomer. The other nodes already know one another.
 Times are measured from the first seed dial, assuming a 100 ms round-trip time
 and zero local processing delay.
+
+### How a join proceeds
+
+A seed sends the newcomer no list when it connects. Repair spreads the
+newcomer's socket instead, and the newcomer learns most of the mesh by being
+dialed.
+
+1. **The seed verifies the newcomer.** The two exchange publications and
+   return tokens. The seed's repair passes then list the newcomer's socket.
+2. **Residents dial the newcomer.** Each pass goes to one random peer. A
+   recipient that does not know the newcomer dials it as a hint dial and
+   publishes its own record. The newcomer dials back and has learned that
+   resident.
+3. **The spread is exponential.** Each resident that has verified the
+   newcomer lists it in its own passes. The number of residents that know the
+   newcomer roughly triples every second.
+4. **One pass fills in the rest.** A resident picks the newcomer as a repair
+   recipient with a chance of 1 in 3,999 per pass. The seed alone would take
+   about 2,000 seconds. Once about half the mesh knows the newcomer, some
+   resident picks it within a second. That one pass lists every socket, and
+   the newcomer dials those it still lacks.
+
+The newcomer therefore sees a growing stream of incoming dials for about 7
+seconds and then learns the remaining sockets at once.
 
 ### Simulated time to a complete Beacon peer list
 
