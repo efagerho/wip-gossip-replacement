@@ -10,7 +10,7 @@ const MAX_PEERS: usize = 1999;
 const PUBLICATIONS_PER_TICK: usize = 250;
 const MESSAGE_TAG_BYTES: usize = 1;
 const REPAIR_OVERHEAD: usize = MESSAGE_TAG_BYTES + 4; // Two socket counts.
-const REPAIR_COPY_RATE: u64 = 250; // Bytes per second.
+const REPAIR_COPY_RATE: u64 = 500; // Bytes per second.
 const LOCAL: char = 'B';
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,7 +51,7 @@ impl Kind {
     fn limit(self) -> (u64, u64) {
         match self {
             Direct => (16, 2_048),
-            Repair => (256, 73_728),
+            Repair => (512, 262_144),
         }
     }
 }
@@ -485,7 +485,7 @@ fn check_repair_copy() {
     // A pass over two IPv4 sockets takes 17 bytes from a full copy.
     node.send_tick(0, Some('A'));
     assert_eq!(node.repair_write.take().unwrap().1.len(), 17);
-    assert_eq!(node.repair_sent[&'A'].credit, (73_728 - 17) * 1000);
+    assert_eq!(node.repair_sent[&'A'].credit, (262_144 - 17) * 1000);
 
     // An empty copy rules the recipient out, also after a reconnect.
     node.repair_sent.get_mut(&'A').unwrap().credit = 0;
@@ -495,10 +495,10 @@ fn check_repair_copy() {
     node.send_tick(0, Some('A'));
     assert!(node.repair_write.is_none());
 
-    // 250 ms refill 62.5 bytes, enough for the 17-byte pass.
+    // 250 ms refill 125 bytes, enough for the 17-byte pass.
     node.send_tick(250, Some('A'));
     assert_eq!(node.repair_write.take().unwrap().1.len(), 17);
-    assert_eq!(node.repair_sent[&'A'].credit, 62_500 - 17_000);
+    assert_eq!(node.repair_sent[&'A'].credit, 125_000 - 17_000);
 }
 
 fn check_full_mesh_publication() {
@@ -543,19 +543,19 @@ fn main() {
     };
     // Each kind starts with its own full burst.
     assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 0), 2_048);
-    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 0), 73_728);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 0), 262_144);
     // A reconnect keeps the spent budgets.
     node.disconnect('A', Incoming(1));
     node.admit('A', Incoming(1));
     assert_eq!(read(&mut node, 'A', Outgoing, Direct, 0), 0);
     assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 125), 2);
-    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 125), 32);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 125), 64);
     assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 125), 0);
     assert_eq!(read(&mut node, 'C', Incoming(1), Direct, 125), 2_048);
     assert_eq!(read(&mut node, 'U', Incoming(1), Direct, 125), 0);
-    // Empty budgets refill in 128 and 288 seconds.
+    // Empty budgets refill in 128 and 512 seconds.
     assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 10_125), 160);
-    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 10_125), 2_560);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 10_125), 5_120);
     assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 138_125), 2_048);
-    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 298_125), 73_728);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 522_125), 262_144);
 }

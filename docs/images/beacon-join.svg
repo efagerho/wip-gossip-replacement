@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="425" viewBox="0 0 720 425" role="img" aria-labelledby="title desc">
   <title id="title">Two independent Beacon connections between validators A and B</title>
-  <desc id="desc">After opening a connection to B, A sends its ContactInfo in the first Beacon message and then a return token. B dials A, presents A's return token in its first packet to skip the Retry, and sends its own ContactInfo and return token. Both connections stay open.</desc>
+  <desc id="desc">After opening a connection to B, A sends its ContactInfo in the first Beacon message and then a return token. Once B has both, it dials A, presents A's return token in its first packet to skip the Retry, and sends its own ContactInfo and return token. Both connections stay open.</desc>
   <style>
     text { font-family: system-ui, sans-serif; fill: #172033; text-anchor: middle; }
     .name { font-size: 19px; font-weight: 650; }
