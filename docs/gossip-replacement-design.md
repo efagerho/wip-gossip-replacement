@@ -8,7 +8,7 @@ channel identifies the sender, so the record needs no separate signature.
 
 Beacon uses three message types.
 
-1. A **publication** carries the dialer's ContactInfo record over a mutually authenticated channel. It can also carry a **return token**, which lets the receiver dial the sender back without a separate address check.
+1. A **publication** carries the dialer's ContactInfo record over a mutually authenticated channel. It can also carry a **return token**, which proves the receiver's address when it dials the sender back.
 2. A **referral** message carries Beacon socket addresses a peer can dial to discover other validators.
 3. A **snapshot update** carries the dialer's latest SnapshotHashes record over the same channel.
 
@@ -31,7 +31,7 @@ and the requirements on the transport.
    record tells the peer where the dialer's services are, including its
    Beacon socket. The publication also carries a return token.
 3. **Dial back.** The peer dials the dialer's Beacon socket and presents the
-   token, which proves its address without an extra round trip. It then
+   token, which proves its address at once. It then
    sends its own ContactInfo. Each pair of validators ends up with two
    connections, one for each direction.
 4. **Referral.** Each validator regularly sends one peer the Beacon sockets of
@@ -89,7 +89,7 @@ its primary. This document leaves the details of that record open.
 
 ### Connections
 
-A dials B and opens a reliable, ordered channel. Each peer authenticates the
+A dials B and opens a channel. Each peer authenticates the
 other's node key and verifies that both belong to the same cluster. A sends its own
 ContactInfo in the first message, together with a return token. After receiving it,
 B dials A back with the token, opens a second authenticated channel, and sends its own
@@ -101,24 +101,29 @@ staked nodes and 2,000 backups), each validator maintains 7,998 connections.
 ### Return tokens
 
 An attacker can forge any validator's source address, so a validator under a
-packet flood cannot tell which first packets come from its peers. QUIC solves
-this with Retry tokens, which must be rate limited and add a round trip. A
-peer that dials back skips both with a return token.
+packet flood cannot tell which first packets come from its peers. A return
+token is proof, issued in advance, that the dialer can receive packets at its
+address. What the proof buys depends on the transport.
+
+- **Priority.** An endpoint that limits the dials it admits can admit a dial
+  with a valid token ahead of the others. Under a flood, its peers still get
+  through.
+- **A saved round trip.** A transport that checks the address of every new
+  dialer with an extra exchange, as QUIC does with a Retry, can skip the
+  exchange for a dial with a valid token.
 
 - **Issuing.** A publication has an optional return token. Include one in
   every publication to a peer that has no incoming connection to this
   validator. The first publication to a new peer therefore carries one. The
   token names the IP address that the validator connected to and an expiry
-  time, and the validator authenticates it with a key that only it holds. A
-  token is valid for 1 hour.
+  time, and the validator authenticates it with a key that only it holds.
 - **Reissuing.** When the incoming connection from a peer is lost, send that
   peer a publication with a token at once, at most once every 60 seconds.
   Every renewal then carries a token until the peer connects again.
 - **Using.** The receiver keeps the newest token from each identity. A
   publication without a token leaves the stored token in place. When the
   receiver dials that identity's Beacon socket, it presents the token in its
-  first packet. A valid token validates the address at once, so the dial
-  needs no Retry and saves a round trip.
+  first packet. A valid token validates the address at once.
 - **Accepting.** Accept a token once, from the address it names, before it
   expires. Treat any other token as absent, and handle the packet as one
   without a token. A token validates an address only. The handshake still
@@ -145,7 +150,6 @@ Beacon needs the following from the channel between two peers.
 
 - Mutual authentication of both node keys.
 - A check that both peers belong to the same cluster.
-- Reliable, ordered delivery from the dialer to the accepting side.
 - A check of the return path before the accepting side does expensive work.
 - A place in the dialer's first packet for a return token.
 
@@ -155,9 +159,8 @@ use of QUIC.
 ### Connection lifecycle
 
 On an incoming connection, the validator verifies the return path before
-performing expensive cryptographic operations or allocating buffers. With QUIC
-it uses a Retry, which adds a round trip. A dial that presents a valid return
-token skips the Retry.
+performing expensive cryptographic operations or allocating buffers. A dial
+that presents a valid return token has already passed this check.
 
 Each validator uses its local monotonic clock.
 
@@ -200,7 +203,7 @@ drop tells the operator that the validator is partitioned or eclipsed.
 
 ### Beacon messages
 
-The dialer writes consecutive wincode-encoded `BeaconMessage` values to the
+The dialer writes wincode-encoded `BeaconMessage` values to the
 authenticated channel. The tag identifies the payload type, whose schema tells
 the receiver where the next message begins.
 
@@ -233,11 +236,7 @@ Limit reads from each authenticated peer with the two budgets in implementation 
 one for direct messages and one for referral messages. The tag assigns every
 byte to one of them.
 
-A connection is **writable** when its stream holds no unsent bytes, so every
-message queued earlier has been handed to the transport in full. Flow-control
-credit alone does not make a connection writable. A peer can grant one byte
-at a time and never let a message through.
-
+A connection is **writable** when it has credits to send the whole message.
 Queue a message for a peer only while its connection is writable. Until then,
 hold the newest record of each kind for that peer and drop the older ones. At
 most one message then waits unsent for any peer.
@@ -257,11 +256,10 @@ all connections writable, a refresh reaches all 3,999 peers in **16 ticks
 
 ### Receiving ContactInfo records
 
-**Storing the record.** The stream delivers an owner's records in the order
-it sent them. Each valid record on the owner's current incoming connection
-replaces the stored one and resets the lease. When the owner dials again,
-close its old incoming connection and keep the stored record until the first
-record arrives on the new connection.
+**Storing the record.** Records are ordered in the order received. Each valid
+record on the owner's current incoming connection replaces the stored one and
+resets the lease. When the owner dials again, close its old incoming connection
+and keep the stored record until the first record arrives on the new connection.
 
 **Dialing the publisher.** Compare the record's Beacon socket with the socket
 the validator has verified, or is verifying, for that owner.
@@ -292,10 +290,9 @@ gives other modules nothing.
 
 Beacon dials and verifies only the Beacon socket. A record can therefore name
 a service socket that its owner does not control. A module that connects to
-a service socket over QUIC authenticates the peer during its own handshake,
-so it can tell. Every QUIC module authenticates the same node key that
-Beacon does, and the key must be the one of the record's owner. Every such
-module reports the result to Beacon.
+a service socket authenticates the peer during its own handshake, so it can tell.
+Every module authenticates the same node key that Beacon does, and the key must
+be the one of the record's owner. Every such module reports the result to Beacon.
 
 - **Match.** The peer presented the node key of the identity that published
   the record. Beacon marks that service socket as verified.
@@ -369,8 +366,7 @@ Receivers use the record the way Agave uses the gossip record today.
 ### Sending SnapshotHashes records
 
 A validator sends its current record after its ContactInfo when it opens a
-connection to a peer, and again to every peer whenever the record changes. The
-channel is reliable, so the validator does not resend an unchanged record.
+connection to a peer, and again to every peer whenever the record changes.
 
 The record changes every 200 blocks. A slot takes 200 ms on mainnet, so a
 validator publishes a new record about every 200 × 200 ms = 40 seconds.
