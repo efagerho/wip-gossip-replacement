@@ -1,9 +1,9 @@
 //! A trial starts when the newcomer dials its seeds. The other nodes already
-//! know one another's sockets, so only repairs that reach or advertise the
-//! newcomer can change the outcome. Residents keep independent repair timer
+//! know one another's sockets, so only referrals that reach or advertise the
+//! newcomer can change the outcome. Residents keep independent referral timer
 //! phases and send successive chunks of a pass to the same recipient.
 //!
-//! The newcomer checks sockets concurrently as it learns them from repairs or
+//! The newcomer checks sockets concurrently as it learns them from referrals or
 //! direct publications. A check finishes when both dials complete. A later
 //! hint can reveal a socket earlier while its original check stays in flight.
 
@@ -39,10 +39,10 @@ fn uniform_below(rng: &mut Mt64, upper: u64) -> u64 {
 }
 
 // One message tag, two u16 counts, and six bytes per IPv4 socket.
-const IPV4_SOCKETS_PER_REPAIR: usize = (16 * 1024 - 5) / 6;
+const IPV4_SOCKETS_PER_REFERRAL: usize = (16 * 1024 - 5) / 6;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Repair {
+enum Referral {
     StartPass,
     FinishPass { recipient: usize },
 }
@@ -82,7 +82,7 @@ impl Checks {
 
 impl Network {
     pub fn cold_join(&self, seeds: usize, rng: &mut Mt64) -> JoinTime {
-        self.simulate_join(seeds, IPV4_SOCKETS_PER_REPAIR, rng)
+        self.simulate_join(seeds, IPV4_SOCKETS_PER_REFERRAL, rng)
     }
 
     fn simulate_join(&self, seeds: usize, capacity: usize, rng: &mut Mt64) -> JoinTime {
@@ -105,7 +105,7 @@ impl Network {
             };
         }
 
-        // All supported meshes fit in at most two IPv4 repair messages.
+        // All supported meshes fit in at most two IPv4 referral messages.
         assert!(self.validators <= 2 * capacity);
         let split = self.validators > capacity;
         let newcomer_in_first =
@@ -123,14 +123,14 @@ impl Network {
             let at = ready + Duration::from_nanos(uniform_below(rng, tick_ns)) + one_way;
             // An established resident can be halfway through a pass when it verifies
             // the newcomer. The recipient of that pass was chosen before verification.
-            let repair = if residents > capacity && uniform_below(rng, 2) == 1 {
-                Repair::FinishPass {
+            let referral = if residents > capacity && uniform_below(rng, 2) == 1 {
+                Referral::FinishPass {
                     recipient: choose_recipient(sender, residents, rng),
                 }
             } else {
-                Repair::StartPass
+                Referral::StartPass
             };
-            Reverse((at, sender, repair))
+            Reverse((at, sender, referral))
         };
 
         // For split passes, sample seeds without replacement so their key ranks are unbiased.
@@ -146,21 +146,21 @@ impl Network {
         }
 
         let mut full_list_at = None;
-        while let Some(Reverse((now, sender, repair))) = deliveries.pop() {
+        while let Some(Reverse((now, sender, referral))) = deliveries.pop() {
             if let Some(result) = checks.result_by(now) {
                 return result;
             }
 
-            let (recipient, first) = match repair {
-                Repair::StartPass => (choose_recipient(sender, self.validators, rng), true),
-                Repair::FinishPass { recipient } => (recipient, false),
+            let (recipient, first) = match referral {
+                Referral::StartPass => (choose_recipient(sender, self.validators, rng), true),
+                Referral::FinishPass { recipient } => (recipient, false),
             };
-            let next_repair = if split && first {
-                Repair::FinishPass { recipient }
+            let next_referral = if split && first {
+                Referral::FinishPass { recipient }
             } else {
-                Repair::StartPass
+                Referral::StartPass
             };
-            deliveries.push(Reverse((now + tick, sender, next_repair)));
+            deliveries.push(Reverse((now + tick, sender, next_referral)));
 
             let verified = now + check_time;
             if recipient == newcomer {
@@ -197,7 +197,7 @@ impl Network {
                 }
             }
         }
-        unreachable!("each seed starts a periodic repair timer")
+        unreachable!("each seed starts a periodic referral timer")
     }
 }
 
@@ -255,7 +255,7 @@ mod tests {
             rtt_ms: 0,
             verification_ms: 500,
         };
-        // The seed's first repair goes directly to the newcomer.
+        // The seed's first referral goes directly to the newcomer.
         let join = network.cold_join(1, &mut Mt64::new(0));
         assert!(
             (Duration::from_millis(500)..Duration::from_millis(750)).contains(&join.all_sockets)

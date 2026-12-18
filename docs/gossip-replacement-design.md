@@ -1,17 +1,16 @@
 # Beacon, a replacement for gossip
 
 We propose **Beacon**, a protocol in which nodes push updates on their own
-timers. This limits how much work a malicious peer can trigger. Each node sends
-its own ContactInfo record directly to every other node on the network. The
-mutually authenticated channel identifies the sender, so the record needs no
-separate signature.
+timers. This limits how much work a malicious peer can trigger and allows
+deriving simple rate limits for all peers. Each node sends its own ContactInfo
+record directly to every other node on the network. The mutually authenticated
+channel identifies the sender, so the record needs no separate signature.
 
-Beacon uses four message types.
+Beacon uses three message types.
 
-1. A **publication** carries the dialer's ContactInfo record over a mutually authenticated channel.
-2. A **repair** message carries Beacon socket addresses a peer can dial to discover other validators.
+1. A **publication** carries the dialer's ContactInfo record over a mutually authenticated channel. It can also carry a **return token**, which lets the receiver dial the sender back without a separate address check.
+2. A **referral** message carries Beacon socket addresses a peer can dial to discover other validators.
 3. A **snapshot update** carries the dialer's latest SnapshotHashes record over the same channel.
-4. A **return token** lets the receiver dial the sender back without a separate address check.
 
 Publications and snapshot updates are **direct messages**. A node sends them
 only about itself, and receivers never forward them.
@@ -26,20 +25,19 @@ out every limit, timer value, and buffer. The later sections give the
 protocol details. The chapter on limits and implementation gives the limits
 and the requirements on the transport.
 
-1. **Joining.** A newcomer dials the Beacon socket of one participant, its
-   seed. The two peers authenticate each other as roster identities.
+1. **Joining.** A newcomer dials the Beacon socket of one or more participants, 
+   its seeds. The peers authenticate each other as roster identities.
 2. **Publication.** The dialer sends its ContactInfo as the first message. The
    record tells the peer where the dialer's services are, including its
-   Beacon socket.
-3. **Return token and dial back.** Directly after its publication, the dialer
-   sends a return token. Once the peer has both, it dials the dialer's Beacon
-   socket and presents the token, which proves its address without an extra
-   round trip. It then sends its own ContactInfo and return token. Each pair
-   of validators ends up with two connections, one for each direction.
-4. **Repair.** Each validator regularly sends one peer the Beacon sockets of
+   Beacon socket. The publication also carries a return token.
+3. **Dial back.** The peer dials the dialer's Beacon socket and presents the
+   token, which proves its address without an extra round trip. It then
+   sends its own ContactInfo. Each pair of validators ends up with two
+   connections, one for each direction.
+4. **Referral.** Each validator regularly sends one peer the Beacon sockets of
    all the peers it has verified. The receiver dials the sockets it does not
    know, and each dial repeats steps 2 and 3. A seed does not hand a newcomer
-   a list. It spreads the newcomer's socket through repair, and the mesh
+   a list. It spreads the newcomer's socket through referrals, and the mesh
    dials the newcomer.
 5. **Renewal.** Each validator resends its ContactInfo to every peer at a
    fixed interval, and at once when the record changes. A record that is not
@@ -49,7 +47,7 @@ and the requirements on the transport.
    validator uses these records to choose a snapshot.
 7. **Redial.** A validator keeps dialing the last verified socket of every
    roster identity it has lost. One successful redial reconnects the two
-   sides of a partition, and repair restores the rest.
+   sides of a partition, and referrals restore the rest.
 
 ## 1. Building and maintaining the validator mesh
 
@@ -93,43 +91,43 @@ its primary. This document leaves the details of that record open.
 
 A dials B and opens a reliable, ordered channel. Each peer authenticates the
 other's node key and verifies that both belong to the same cluster. A sends its own
-ContactInfo in the first message as well as a Return token. After receiving it,
-B dials A back, opens a second authenticated channel, and sends its own ContactInfo
-and Return token. Both connections stay open. In a full mesh of 4,000 nodes (2,000
+ContactInfo in the first message, together with a return token. After receiving it,
+B dials A back with the token, opens a second authenticated channel, and sends its own
+ContactInfo. Both connections stay open. In a full mesh of 4,000 nodes (2,000
 staked nodes and 2,000 backups), each validator maintains 7,998 connections.
 
-![Validator A opens an authenticated channel to B, sends its ContactInfo first, and then sends a return token. B then dials A with that token and sends its own ContactInfo and return token.](images/beacon-join.svg)
+![Validator A opens an authenticated channel to B and sends its ContactInfo with a return token. B then dials A with that token and sends its own ContactInfo.](images/beacon-join.svg)
 
 ### Return tokens
 
 An attacker can forge any validator's source address, so a validator under a
-packet flood cannot tell which first packets come from its peers. This problem is
-typically solved by e.g. QUIC Retry tokens. However, such tokens must be rate
-limited and add an additional round-trip. Beacon mitigates these issues using a
-return token is used whenever a peer dials back.
+packet flood cannot tell which first packets come from its peers. QUIC solves
+this with Retry tokens, which must be rate limited and add a round trip. A
+peer that dials back skips both with a return token.
 
-- **Issuing.** After its first publication on a connection, the dialer sends
-  the peer a return token. The token names the IP address that the dialer
-  connected to and an expiry time, and the dialer authenticates it with a key
-  that only it holds. A token is valid for 1 hour.
-- **Using.** The receiver keeps the newest token from each identity. When it
-  dials that identity's Beacon socket, it presents the token in its first
-  packet. A valid token validates the address at once, so the dial needs no
-  Retry and saves a round trip. The receiver dials back only once it holds
-  both the publication and the token.
+- **Issuing.** A publication has an optional return token. Include one in
+  every publication to a peer that has no incoming connection to this
+  validator. The first publication to a new peer therefore carries one. The
+  token names the IP address that the validator connected to and an expiry
+  time, and the validator authenticates it with a key that only it holds. A
+  token is valid for 1 hour.
+- **Reissuing.** When the incoming connection from a peer is lost, send that
+  peer a publication with a token at once, at most once every 60 seconds.
+  Every renewal then carries a token until the peer connects again.
+- **Using.** The receiver keeps the newest token from each identity. A
+  publication without a token leaves the stored token in place. When the
+  receiver dials that identity's Beacon socket, it presents the token in its
+  first packet. A valid token validates the address at once, so the dial
+  needs no Retry and saves a round trip.
 - **Accepting.** Accept a token once, from the address it names, before it
   expires. Treat any other token as absent, and handle the packet as one
   without a token. A token validates an address only. The handshake still
   authenticates the node key.
-- **Renewing.** Send a new token when the return connection from the peer is
-  lost, at most once every 60 seconds. Send another every 30 minutes while the
-  return connection stays missing. That is half the token's lifetime, so the
-  peer always holds a valid token.
 
 A validator under a flood can restore every connection from its own side.
-Each outgoing dial delivers a token, and the peer dials back with it. Only a
-first contact with a seed, a hint dial, and a redial by a peer without a valid
-token start without one.
+Each outgoing dial delivers a token with its first publication, and the peer
+dials back with it. Only a first contact with a seed, a hint dial, and a
+redial by a peer without a valid token start without one.
 
 ```rust,ignore
 #[derive(SchemaWrite, SchemaRead)]
@@ -165,10 +163,10 @@ Each validator uses its local monotonic clock.
 
 | Timer | When it fires | Action |
 | --- | --- | --- |
-| Beacon send tick | Every 250 ms | Queue due direct messages for up to 250 peers and at most one repair message. |
+| Beacon send tick | Every 250 ms | Queue due direct messages for up to 250 peers and at most one referral message. |
 | Handshake deadline | 5 s after admission starts | Release resources held by an incomplete handshake. |
 | ContactInfo renewal | Every 2 min for each outgoing peer | Resend the owner's current ContactInfo, even if it has not changed. |
-| ContactInfo lease | 15 min after the last valid publication from the owner | Remove the entry from lookup and repair, close the owner's incoming connection, and keep its last verified socket for slow redials. Only a valid publication from the owner resets the timer. A later repair hint for the socket can also trigger a new dial. |
+| ContactInfo lease | 15 min after the last valid publication from the owner | Remove the entry from lookup and referrals, close the owner's incoming connection, and keep its last verified socket for slow redials. Only a valid publication from the owner resets the timer. A later referral hint for the socket can also trigger a new dial. |
 
 If a verified path goes down, stop advertising its socket and keep the peer's
 live ContactInfo for redialing. If a peer publishes a new Beacon socket, keep the
@@ -178,7 +176,7 @@ Advertise the new socket once verification succeeds.
 ### Redialing lost peers
 
 A partition that outlasts the lease removes every record of the far side.
-Repair lists only sockets with a working connection, so no hint would ever
+A referral lists only sockets with a working connection, so no hint would ever
 lead back across the split. Each validator therefore keeps dialing the peers
 it has lost.
 
@@ -194,7 +192,7 @@ it has lost.
   never expires, and accept any roster key there.
 
 One successful redial heals a partition. The two peers exchange
-publications, each side then lists the other's socket in repair, and both
+publications, each side then lists the other's socket in its referrals, and both
 sides rediscover each other as in a cold join.
 
 Report the share of roster stake that has a live ContactInfo record. A sudden
@@ -211,13 +209,17 @@ the receiver where the next message begins.
 #[wincode(tag_encoding = "u8")]
 enum BeaconMessage {
     #[wincode(tag = 1)]
-    Publication(ContactInfo),
+    Publication(Publication),
     #[wincode(tag = 2)]
-    Repair(Repair),
+    Referral(Referral),
     #[wincode(tag = 3)]
     SnapshotHashes(SnapshotHashes),
-    #[wincode(tag = 4)]
-    ReturnToken(ReturnToken),
+}
+
+#[derive(SchemaWrite, SchemaRead)]
+struct Publication {
+    contact_info: ContactInfo,
+    return_token: Option<ReturnToken>,
 }
 ```
 
@@ -228,7 +230,7 @@ other message arrives before the dialer's first publication. Also close the
 connection if the channel ends mid-message. [wincode reader API](https://docs.rs/wincode/0.6.3/wincode/config/fn.deserialize_from.html)
 
 Limit reads from each authenticated peer with the two budgets in implementation section 1,
-one for direct messages and one for repair messages. The tag assigns every
+one for direct messages and one for referral messages. The tag assigns every
 byte to one of them.
 
 A connection is **writable** when its stream holds no unsent bytes, so every
@@ -265,11 +267,11 @@ record arrives on the new connection.
 the validator has verified, or is verifying, for that owner.
 
 - **Same socket.** Do nothing.
-- **No socket yet.** Request a dial to the advertised socket once the owner's
-  return token has arrived, and present the token.
+- **No socket yet.** Request a dial to the advertised socket and present the
+  return token from the publication.
 - **Different socket.** Request a dial to the new socket and keep the old
   connection. Close the old connection once the new socket verifies. If the
-  dial fails, keep the old connection. Repair stops advertising the old socket
+  dial fails, keep the old connection. Referrals stop advertising the old socket
   at once, because the owner's record no longer lists it.
 
 Every dial request passes the dial limits in implementation section 1. A record that differs
@@ -409,22 +411,22 @@ struct SnapshotHash {
 The gossip record carries a list of incremental snapshots. Agave announces at
 most one, so Beacon carries at most one.
 
-## 4. Repair
+## 4. Referral
 
-### Repair messages
+### Referral messages
 
-A repair message carries the Beacon sockets of the sender's verified peers.
+A referral message carries the Beacon sockets of the sender's verified peers.
 The receiver dials the sockets it does not know yet, and so discovers nodes it
 has no connection to. A message groups the sockets by IP version, and each
 entry contains an IP address and a port.
 
-Each socket in a repair message is a **hint**. It is unverified until the
+Each socket in a referral message is a **hint**. It is unverified until the
 receiver has dialed it. The peer that sent the hint is its **referrer**, and a
 dial to a hinted socket is a **hint dial**.
 
 ```rust,ignore
 #[derive(SchemaWrite, SchemaRead)]
-struct Repair {
+struct Referral {
     #[wincode(with = "containers::Vec<_, UseIntLen<u16>>")]
     ipv4: Vec<SocketAddrV4>,
     #[wincode(with = "containers::Vec<_, UseIntLen<u16>>")]
@@ -432,17 +434,17 @@ struct Repair {
 }
 ```
 
-A 16 KiB repair message holds up to 2,729 IPv4 sockets. With 4,000 eligible
+A 16 KiB referral message holds up to 2,729 IPv4 sockets. With 4,000 eligible
 IPv4 sockets, a full pass takes at most two messages.
 
 ### Beacon tick
 
-A repair pass sends the validator's whole Beacon peer list to one recipient,
-one message per tick. On each **250 ms** tick, queue at most **one repair
+A referral pass sends the validator's whole Beacon peer list to one recipient,
+one message per tick. On each **250 ms** tick, queue at most **one referral
 message**. What the tick does depends on whether a pass is in progress.
 
 **No pass in progress.** Choose a recipient uniformly at random among the
-authenticated, writable outgoing connections whose repair budget covers the
+authenticated, writable outgoing connections whose referral budget covers the
 whole pass. Section 1 defines writable, and implementation section 1 defines the budget.
 
 - If a connection qualifies, queue the first message of the pass to it.
@@ -466,7 +468,7 @@ the owner's live ContactInfo record identify that socket.
 The steps below follow one hint. B is the referrer, A is the receiver, and C
 is the validator at the hinted socket.
 
-1. **B sends A a hint.** B's repair message lists C's Beacon socket. A records
+1. **B sends A a hint.** B's referral message lists C's Beacon socket. A records
    B as the referrer.
 2. **A dials the socket.** A checks the return path, authenticates C as a
    staked validator in the cluster, and sends its own ContactInfo first.
@@ -498,22 +500,23 @@ Each size includes the one-byte tag.
 
 | Message | Address family | Maximum contents | Payload bytes | Complete message bytes |
 | --- | --- | ---: | ---: | ---: |
-| Publication (ContactInfo) | IPv4 only | 32 services | 257 | 258 |
-| Publication (ContactInfo) | IPv6 only | 32 services | 641 | 642 |
-| Repair | IPv4 only | 2,729 sockets | 16,378 | 16,379 |
-| Repair | IPv6 only | 909 sockets | 16,366 | 16,367 |
+| Publication, no return token | IPv4 only | 32 services | 258 | 259 |
+| Publication, no return token | IPv6 only | 32 services | 642 | 643 |
+| Publication, 128-byte return token | IPv6 only | 32 services | 771 | 772 |
+| Referral | IPv4 only | 2,729 sockets | 16,378 | 16,379 |
+| Referral | IPv6 only | 909 sockets | 16,366 | 16,367 |
 | Snapshot update (SnapshotHashes) | n/a | Full snapshot only | 41 | 42 |
 | Snapshot update (SnapshotHashes) | n/a | Full and incremental snapshot | 81 | 82 |
-| Return token | n/a | 128-byte token | 129 | 130 |
 
 For `v4` IPv4 entries and `v6` IPv6 entries, a complete publication takes
-`2 + 8 × v4 + 20 × v6` bytes. A complete repair message takes
+`3 + 8 × v4 + 20 × v6` bytes without a return token. A token of `n` bytes
+adds `1 + n`. A complete referral message takes
 `5 + 6 × v4 + 18 × v6` bytes.
 
 ### Traffic model
 
 In the 4,000-node mesh, validators advertise four IPv4 services on average.
-Each node sends its ContactInfo to its 3,999 peers every 120 seconds. A repair
+Each node sends its ContactInfo to its 3,999 peers every 120 seconds. A referral
 pass sends all 4,000 Beacon sockets in two messages on consecutive 250 ms
 ticks, so each node sends two complete passes per second. Each node also
 produces a new SnapshotHashes record every 40 seconds, as section 3 derives,
@@ -522,33 +525,33 @@ and sends it to its 3,999 peers.
 ### Sent traffic
 
 **Average per second.** A validator sends direct messages to all 3,999 peers
-and repair passes to one recipient at a time.
+and referral passes to one recipient at a time.
 
 | Message | Bytes per message | Messages sent per second | Bytes sent per second |
 | --- | ---: | ---: | ---: |
-| ContactInfo renewal, four IPv4 services | 2 + 4 × 8 = 34 | 3,999 / 120 | 1,133.05 |
-| First repair message, 2,729 IPv4 sockets | 5 + 2,729 × 6 = 16,379 | 2 | 32,758 |
-| Second repair message, 1,271 IPv4 sockets | 5 + 1,271 × 6 = 7,631 | 2 | 15,262 |
+| ContactInfo renewal, four IPv4 services, no token | 3 + 4 × 8 = 35 | 3,999 / 120 | 1,166.38 |
+| First referral message, 2,729 IPv4 sockets | 5 + 2,729 × 6 = 16,379 | 2 | 32,758 |
+| Second referral message, 1,271 IPv4 sockets | 5 + 1,271 × 6 = 7,631 | 2 | 15,262 |
 | Snapshot update, full and incremental snapshot | 1 + 40 + 1 + 40 = 82 | 3,999 / 40 | 8,197.95 |
-| **Total** | | | **57,351.00** |
+| **Total** | | | **57,384.33** |
 
 **Maximum per tick.** On the busiest tick, the sender transmits 250 direct messages and one
-maximum-size repair message. The largest direct message is a publication with
-32 IPv6 services. A snapshot update takes at most 82 bytes.
+maximum-size referral message. The largest direct message is a publication with
+32 IPv6 services and a 128-byte return token. A snapshot update takes at most 82 bytes.
 
 | Message | Bytes per message | Messages per tick | Bytes sent per tick |
 | --- | ---: | ---: | ---: |
-| ContactInfo publication, 32 IPv6 services | 2 + 32 × 20 = 642 | 250 | 160,500 |
-| Repair, 909 IPv6 sockets and 2 IPv4 sockets | 5 + 909 × 18 + 2 × 6 = 16,379 | 1 | 16,379 |
-| **Total** | | | **176,879** |
+| ContactInfo publication, 32 IPv6 services and a token | 3 + 32 × 20 + 1 + 128 = 772 | 250 | 193,000 |
+| Referral, 909 IPv6 sockets and 2 IPv4 sockets | 5 + 909 × 18 + 2 × 6 = 16,379 | 1 | 16,379 |
+| **Total** | | | **209,379** |
 
 ### Received traffic
 
 Every validator sends the same traffic, so a validator receives what it
-sends, 57,351 bytes per second on average. One peer contributes
-57,351 / 3,999 = 14.34 bytes per second.
+sends, 57,384 bytes per second on average. One peer contributes
+57,384 / 3,999 = 14.35 bytes per second.
 
-The direct messages arrive at a steady 9,331 bytes per second. The repair
+The direct messages arrive at a steady 9,364 bytes per second. The referral
 passes arrive at random. Each peer sends two passes per second and picks this
 validator for one pass in 3,999, independently of the other peers. The number
 of passes that start at one validator in one second therefore follows a
@@ -568,12 +571,12 @@ and zero local processing delay.
 
 ### How a join proceeds
 
-A seed sends the newcomer no list when it connects. Repair spreads the
+A seed sends the newcomer no list when it connects. Referrals spread the
 newcomer's socket instead, and the newcomer learns most of the mesh by being
 dialed.
 
 1. **The seed verifies the newcomer.** The two exchange publications and
-   return tokens. The seed's repair passes then list the newcomer's socket.
+   The seed's referral passes then list the newcomer's socket.
 2. **Residents dial the newcomer.** Each pass goes to one random peer. A
    recipient that does not know the newcomer dials it as a hint dial and
    publishes its own record. The newcomer dials back and has learned that
@@ -581,7 +584,7 @@ dialed.
 3. **The spread is exponential.** Each resident that has verified the
    newcomer lists it in its own passes. The number of residents that know the
    newcomer roughly triples every second.
-4. **One pass fills in the rest.** A resident picks the newcomer as a repair
+4. **One pass fills in the rest.** A resident picks the newcomer as a referral
    recipient with a chance of 1 in 3,999 per pass. The seed alone would take
    about 2,000 seconds. Once about half the mesh knows the newcomer, some
    resident picks it within a second. That one pass lists every socket, and
@@ -638,7 +641,7 @@ design accepts it.
   renewals. Peers then keep redialing its last verified socket until the
   identity leaves the roster, even if the address has passed to another
   host. These redials let a partition heal without operator action.
-- **Direct and repair messages share one stream.** A peer that exceeds one
+- **Direct and referral messages share one stream.** A peer that exceeds one
   read budget delays its own messages of the other kind. Separate streams
   would remove the stall. One ordered channel keeps the protocol independent
   of the transport.

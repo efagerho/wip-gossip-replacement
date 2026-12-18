@@ -32,7 +32,7 @@ status column has three values.
 - **Open.** The value waits for a benchmark or a decision.
 
 `M` is the number of roster identities without a verified connection, as the
-Repair hints subsection defines it. Deadlines and timeouts are listed in
+Referral hints subsection defines it. Deadlines and timeouts are listed in
 sections 2 and 3 and [protocol section 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh).
 
 **Token buckets.** Honest traffic is bursty. A peer sends nothing for two
@@ -72,7 +72,7 @@ address share a budget.
 | Token bucket | Capacity | Refill rate | Time to fill | Status | Section |
 | --- | ---: | ---: | ---: | --- | --- |
 | Direct message bytes read | 2,048 bytes | 16 bytes per second | 128 s | Derived | 1 |
-| Repair message bytes read | 262,144 bytes | 512 bytes per second | 512 s | Derived | 1 |
+| Referral message bytes read | 262,144 bytes | 512 bytes per second | 512 s | Derived | 1 |
 | New Beacon sockets dialed for the peer | 2 dials | 1 dial per 5 minutes | 10 minutes | Chosen | 1 |
 | Connections accepted from the peer | 4 connections | 1 connection per 5 minutes | 20 minutes | Derived | 1 |
 | Changed ContactInfo records applied | 4 records | 1 record per 5 minutes | 20 minutes | Derived | 1 |
@@ -87,13 +87,15 @@ address share a budget.
 
 What each limit means and where its value comes from:
 
-- **Direct message bytes.** Counts the bytes of publications, snapshot
-  updates, and return tokens that the validator reads from one peer.
-  - *Refill rate.* The largest honest average is 642 / 120 + 82 / 40 = 7.40
-    bytes per second. Doubled and rounded up, that is 16.
-  - *Capacity.* A new connection opens with 642 + 130 + 82 = 854 bytes at
-    once. Twice that, rounded up, is 2,048.
-- **Repair message bytes.** Counts the bytes of repair messages that the
+- **Direct message bytes.** Counts the bytes of publications and snapshot
+  updates that the validator reads from one peer.
+  - *Refill rate.* The largest honest average is 772 / 120 + 82 / 40 = 8.48
+    bytes per second, from a peer whose every publication carries a return
+    token. 16 is nearly twice that.
+  - *Capacity.* A new connection opens with a 772-byte publication and an
+    82-byte snapshot update, 854 bytes at once. Twice that, rounded up, is
+    2,048.
+- **Referral message bytes.** Counts the bytes of referral messages that the
   validator reads from one peer.
   - *Refill rate.* The largest honest average is 164 bytes per second, from a
     sender with one peer, as the table below shows. The rate is about three
@@ -136,8 +138,8 @@ What each limit means and where its value comes from:
     about 230 datagrams. Doubled for retransmissions, that is 460, and 512
     leaves room for the handshake.
 - **Failed hint dials.** Bounds how many dials to sockets from one peer's
-  repair messages can fail. The peer is the referrer of those hints. The value
-  follows from the dial window in "Repair hints".
+  referral messages can fail. The peer is the referrer of those hints. The value
+  follows from the dial window in "Referral hints".
 - **Refusal after a violation.** After the validator closes a peer's
   connection for a protocol violation, it refuses that identity's new
   connections for this period. The period doubles on each further violation.
@@ -154,7 +156,7 @@ What each limit means and where its value comes from:
   and each update takes a datagram, so the datagram bucket bounds them. An
   honest connection carries too little traffic to need one.
 
-**Repair load on one recipient.** A sender sends each pass to one recipient,
+**Referral load on one recipient.** A sender sends each pass to one recipient,
 chosen uniformly from its `k` writable outgoing connections. A pass
 lists the sender's own socket and at most one socket for each verified peer,
 so it holds at most `k + 1` sockets. The load on one recipient is the pass
@@ -246,8 +248,10 @@ What each limit means and where its value comes from:
   reply to one Initial. A Retry is smaller than the 1,200-byte Initial that
   causes it. One reply for each admitted Initial therefore cannot amplify.
 - **Token ages.** The time for which the validator accepts a token that it
-  issued. A Retry token must outlive one round trip. A return token must
-  outlive the 30-minute renewal interval.
+  issued. A Retry token must outlive one round trip. A return token is
+  replaced with every publication while it is needed, so its lifetime
+  matters only when both connections to a peer are lost. One hour then
+  covers the early redials.
 - **Rotation of the token keys.** How often the validator replaces the keys
   that authenticate its Retry tokens and return tokens. A token must stay
   valid for its whole lifetime, so the interval cannot be shorter than the
@@ -266,8 +270,8 @@ What each limit means and where its value comes from:
   1,280 bytes per second from each validator, 5,118,720 from the whole mesh.
 
 The two read budgets have no global counterpart. With 3,999 peers they add up
-to at most 63,984 bytes of direct messages and 2,047,488 bytes of repair
-messages per second. The honest repair load in the full IPv4 mesh is two
+to at most 63,984 bytes of direct messages and 2,047,488 bytes of referral
+messages per second. The honest referral load in the full IPv4 mesh is two
 passes per second, 48,020 bytes.
 
 **The validator's own pace.** A receiver does not enforce these directly.
@@ -277,7 +281,7 @@ own timers, and section 2 lists the QUIC settings.
 
 | Token bucket | Capacity | Refill rate | Time to fill | Status | Section |
 | --- | ---: | ---: | ---: | --- | --- |
-| Copy of a recipient's repair budget | 262,144 bytes | 500 bytes per second | 524 s | Derived | 1 |
+| Copy of a recipient's referral budget | 262,144 bytes | 500 bytes per second | 524 s | Derived | 1 |
 
 | Other limit | Value | Status | Section |
 | --- | --- | --- | --- |
@@ -287,7 +291,7 @@ own timers, and section 2 lists the QUIC settings.
 
 What each limit means and where its value comes from:
 
-- **Copy of the repair budget.** The sender's own estimate of how many repair
+- **Copy of the referral budget.** The sender's own estimate of how many referral
   bytes one recipient will still read. The sender starts a pass only if the
   copy covers it. 500 bytes per second is 2.3% below the recipient's 512,
   which keeps the copy behind the real budget when the two clocks drift. In
@@ -324,7 +328,7 @@ it keeps. They are grouped like the rate limits.
 | --- | --- | --- | --- |
 | One Beacon message | 16,384 bytes | Chosen | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
 | Services in a ContactInfo | 1 to 32 | Chosen | [Protocol 2](gossip-replacement-design.md#2-broadcasting-contactinfo-records) |
-| Sockets in a repair message | 2,729 IPv4 or 909 IPv6, checked before allocating | Derived | [Protocol 4](gossip-replacement-design.md#4-repair), 3 |
+| Sockets in a referral message | 2,729 IPv4 or 909 IPv6, checked before allocating | Derived | [Protocol 4](gossip-replacement-design.md#4-referral), 3 |
 | Incremental snapshots in a SnapshotHashes | 1 | Derived | [Protocol 3](gossip-replacement-design.md#3-broadcasting-snapshothashes-records) |
 | Return token | 1 to 128 bytes | Chosen | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
 | One handshake message | 4,096 bytes | Derived | 2 |
@@ -333,10 +337,10 @@ it keeps. They are grouped like the rate limits.
 
 What each limit means and where its value comes from:
 
-- **One Beacon message.** 16 KiB holds the largest publication 25 times over
-  and lets a pass over 2,000 IPv4 sockets fit in one repair message.
+- **One Beacon message.** 16 KiB holds the largest publication 21 times over
+  and lets a pass over 2,000 IPv4 sockets fit in one referral message.
 - **Services.** A record must list the Beacon service, so the minimum is 1.
-- **Sockets in a repair message.** Follows from the message limit. After the
+- **Sockets in a referral message.** Follows from the message limit. After the
   tag and two counts, 16,379 bytes remain, which hold 16,379 / 6 = 2,729 IPv4
   sockets or 16,379 / 18 = 909 IPv6 sockets.
 - **Incremental snapshots.** Agave announces at most one.
@@ -368,7 +372,7 @@ identity can hold.
 | SnapshotHashes records | 1 | Derived | [Protocol 3](gossip-replacement-design.md#3-broadcasting-snapshothashes-records) |
 | Return tokens held | 1, the newest | Derived | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
 | Last verified sockets, kept on disk | 1 | Derived | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
-| Read budgets | 2, direct and repair | Derived | 1 |
+| Read budgets | 2, direct and referral | Derived | 1 |
 | Service sockets marked as verified or mismatched | 1 mark for each service in the record, at most 32 | Derived | [Protocol 2](gossip-replacement-design.md#2-broadcasting-contactinfo-records) |
 | Dials in flight to the peer | 1 | Derived | 1 |
 | Published socket waiting for a dial | 1, the newest | Derived | 1 |
@@ -476,7 +480,7 @@ What each limit means and where its value comes from:
   for dials to published sockets. Using up a prefix's hint tokens takes four
   colluding referrers, as above, and the referrer penalty in section 3 then
   suppresses them. The validators in that prefix still connect. They learn
-  the dialing validator's socket from repair, dial it, and publish their own
+  the dialing validator's socket from a referral, dial it, and publish their own
   sockets. Using up a prefix's tokens for published sockets takes 40
   colluding identities, because each may publish one new socket every 5
   minutes.
@@ -494,9 +498,9 @@ The rate limit tables give the two read budgets for each peer and derive their
 values. This subsection states how to apply them.
 
 **Charging.** Charge a direct message as a whole before reading it, and charge
-a repair message byte by byte as it is read. Count the tag, and count
-duplicate and invalid messages too. A return token is charged as a direct
-message.
+a referral message byte by byte as it is read. Count the tag, and count
+duplicate and invalid messages too. A return token counts as part of its
+publication.
 
 **An empty budget.** Stop reading from the peer until the budget can cover the
 next message or byte. Do not close the connection, because a reconnect costs
@@ -508,8 +512,8 @@ discovery does not depend on one sender.
 the budget. If its ContactInfo changes faster than the budget allows, it sends
 only the newest record once the budget refills.
 
-**Staying inside the repair budget.** A sender keeps its own copy of each
-recipient's repair budget, so that it never starts a pass that would stall.
+**Staying inside the referral budget.** A sender keeps its own copy of each
+recipient's referral budget, so that it never starts a pass that would stall.
 
 - **Copy.** For each outgoing peer, keep the copy bucket from the table of
   the validator's own pace. It has the recipient's capacity and a slightly
@@ -517,7 +521,7 @@ recipient's repair budget, so that it never starts a pass that would stall.
   reconnects.
 - **Choosing a recipient.** Start a pass only to a recipient whose copy covers
   every message of the pass.
-- **Charging.** Charge each repair message to the copy when it is queued. If
+- **Charging.** Charge each referral message to the copy when it is queued. If
   the copy cannot cover the next message of a pass, abandon the pass.
 
 A sender that restarts loses its copies while each recipient keeps its budget,
@@ -546,7 +550,7 @@ loss to the sender.
 ### Dials
 
 A peer can make a validator dial an address of the peer's choosing, either by
-publishing a new Beacon socket or by sending a repair hint. Each dial sends
+publishing a new Beacon socket or by sending a referral hint. Each dial sends
 QUIC Initial packets of 1,200 bytes to that address, so an unlimited dial
 trigger turns the mesh into a traffic reflector. One dial scheduler handles
 both sources and applies every limit below.
@@ -601,7 +605,7 @@ honest dials to the validators there. Three rules prevent that.
 - **A share for each referrer.** Hints from one referrer hold only a small
   share of a prefix's hint tokens at a time.
 
-### Repair hints
+### Referral hints
 
 `M` is the number of roster identities to which the validator lacks a
 verified connection. At most `M` hints can be useful, however many arrive. In a settled mesh `M` counts only the validators
@@ -700,7 +704,7 @@ sources is full, evict the bucket closest to full.
 
 **Newcomers.** A newcomer is unknown to every validator at first, and only its
 first contacts depend on the unknown pool. A validator that learns the
-newcomer's socket from repair dials it and sends it a return token. The
+newcomer's socket from a referral dials it and publishes with a return token. The
 newcomer dials back with the token, and its publication makes its address
 known.
 
@@ -914,7 +918,7 @@ open.
 - **Pin the key when the identity is known.** A dial to a published socket,
   and a redial of a verified socket, must fail unless the peer presents the
   expected node key. Only a hint dial accepts any roster key.
-- **A hint dial can reach the validator itself.** A repair pass lists the
+- **A hint dial can reach the validator itself.** A referral pass lists the
   recipient's own socket, and a NAT can route a dial back to its origin. Drop
   hints that match the validator's own Beacon socket. If a dial is answered
   with the validator's own key, close it and do not count a failed hint.
@@ -930,37 +934,37 @@ only by decoding it.
 - **Decode incrementally.** Keep the decoder's position between reads. A
   decoder that starts over from the first byte whenever more data arrives does
   quadratic work when a peer sends one byte at a time.
-- **Check a count before allocating for it.** A repair count is a `u16`, so it
+- **Check a count before allocating for it.** A referral count is a `u16`, so it
   can claim 65,535 entries. Before reserving memory, check that the entries
   fit in what remains of the message limit. The IPv6 count follows the IPv4
   entries, so check it when it arrives.
 - **Invalid counts.** Close the connection if a ContactInfo lists no services
   or more than its limit, if a return token is empty or longer than its
-  limit, or if a repair message lists no sockets. An honest repair
+  limit, or if a referral message lists no sockets. An honest referral
   message always carries the sender's own socket. Ignore a socket that appears
-  twice in one repair message.
+  twice in one referral message.
 
 ### Connection deadlines
 
 | Timer | Value | Action |
 | --- | --- | --- |
-| First publication and return token | 5 s after the handshake completes | The accepting side closes a connection that has not delivered a valid publication and a return token. |
+| First publication | 5 s after the handshake completes | The accepting side closes a connection that has not delivered a valid publication. |
 
 The handshake deadline in [protocol section 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) ends when the peer is authenticated. This
 timer, the keepalive and idle timeout in section 2, and the lease in [protocol section 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh)
 keep an authenticated peer from holding a connection that carries no
 publications.
 
-### Repair passes
+### Referral passes
 
 - **A stalled recipient.** A pass stays with one recipient across ticks. A
   recipient can stop reading after it is chosen, or grant flow-control credit
-  one byte at a time. A sender that waits for it stops all repair from the
-  validator. [Protocol section 4](gossip-replacement-design.md#4-repair) abandons the pass when the recipient is not writable,
+  one byte at a time. A sender that waits for it stops all referrals from the
+  validator. [Protocol section 4](gossip-replacement-design.md#4-referral) abandons the pass when the recipient is not writable,
   and [protocol section 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) defines writable so that one byte of credit does not pass. A
   stalling recipient then costs one tick each time it is chosen, and its
   unsent message keeps it out of the choice until the message drains.
-- **No repair on connect.** Only the tick starts a pass, and it chooses the
+- **No referral on connect.** Only the tick starts a pass, and it chooses the
   recipient at random. A new connection must not trigger a pass, or a peer
   that reconnects in a loop would claim every pass. [Protocol section 6](gossip-replacement-design.md#6-cold-discovery)
   describes how a newcomer joins without one.
@@ -1059,7 +1063,7 @@ open issues of the protocol itself.
 ### Not yet verified
 
 - **Executable checks.** The example covers publication pacing, lease
-  renewal, repair batching, the read budgets, and the sender's budget copy. It
+  renewal, referral batching, the read budgets, and the sender's budget copy. It
   does not model dials, hints, redials, handshakes, return tokens, or any rule
   in sections 2 and 3.
 - **QUIC stack.** No implementation has been checked against the requirements

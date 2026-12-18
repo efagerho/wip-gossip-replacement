@@ -14,7 +14,7 @@ Run the experiment from the book with Cargo.
 cargo run --release --locked
 ```
 
-The default mesh has 4,000 IPv4 Beacon sockets, one for each of 2,000 staked nodes and 2,000 backups, including the newcomer. The defaults are one through four bootstrap peers, 250 ms repair ticks, a 100 ms round-trip time (RTT) between all pairs, and zero local processing delay. The simulator runs 10,000 joins per seed count and reports the median time to all sockets, the median time to all verified ContactInfo records, and the 95th percentile to full verification. The default RNG seed is 42.
+The default mesh has 4,000 IPv4 Beacon sockets, one for each of 2,000 staked nodes and 2,000 backups, including the newcomer. The defaults are one through four bootstrap peers, 250 ms referral ticks, a 100 ms round-trip time (RTT) between all pairs, and zero local processing delay. The simulator runs 10,000 joins per seed count and reports the median time to all sockets, the median time to all verified ContactInfo records, and the 95th percentile to full verification. The default RNG seed is 42.
 
 This example runs 1,000 trials per seed count with a smaller network and a 40 ms RTT.
 
@@ -26,11 +26,11 @@ The `--validators` count includes participating backups. Use `--validators 2000`
 
 ## Model
 
-The clock starts when the newcomer dials its seed peers. All other nodes know every resident’s IPv4 Beacon socket. Each resident has an independent repair timer phase and chooses one writable peer uniformly per pass. It sends up to 2,729 sockets in node-key order per tick. A pass over 4,000 sockets sends the remaining 1,271 to the same recipient on the next tick. Each message arrives after half an RTT.
+The clock starts when the newcomer dials its seed peers. All other nodes know every resident’s IPv4 Beacon socket. Each resident has an independent referral timer phase and chooses one writable peer uniformly per pass. It sends up to 2,729 sockets in node-key order per tick. A pass over 4,000 sockets sends the remaining 1,271 to the same recipient on the next tick. Each message arrives after half an RTT.
 
-Checks run concurrently. For each fresh dial the model charges one RTT to validate the return path, one RTT to authenticate the channel, and half an RTT to deliver the dialer's first ContactInfo. The return dial starts on receipt and takes the same time. At the default RTT, the pair completes in 500 ms, all network time. A resident can then advertise the newcomer or select it as a repair destination. [QUIC implementation](docs/beacon-implementation.md#2-quic-implementation)
+Checks run concurrently. For each fresh dial the model charges one RTT to validate the return path, one RTT to authenticate the channel, and half an RTT to deliver the dialer's first ContactInfo. The return dial starts on receipt and takes the same time. At the default RTT, the pair completes in 500 ms, all network time. A resident can then advertise the newcomer or select it as a referral destination. [QUIC implementation](docs/beacon-implementation.md#2-quic-implementation)
 
-`--verify-ms` optionally adds a fixed local delay before the first publication in a pair of dials. The newcomer learns a resident's socket as soon as it receives that resident's publication or a repair containing the socket. Verification finishes when both dials complete. To reproduce the earlier experiment with instantaneous repair delivery and a fixed 500 ms check, use `--rtt-ms 0 --verify-ms 500`.
+`--verify-ms` optionally adds a fixed local delay before the first publication in a pair of dials. The newcomer learns a resident's socket as soon as it receives that resident's publication or a referral containing the socket. Verification finishes when both dials complete. To reproduce the earlier experiment with instantaneous referral delivery and a fixed 500 ms check, use `--rtt-ms 0 --verify-ms 500`.
 
 The simulator samples the newcomer's key position and seed peers for each split-pass trial. At verification, a resident can be midway through a pass to an existing peer. It can forward the newcomer's socket on that pass if the key is still ahead of the cursor. The newcomer starts checks as soon as each chunk arrives. Checks already in progress keep their original completion times. The model omits transport loss, bandwidth contention, partitions, and handshake queues.
 
@@ -43,4 +43,4 @@ mdbook build
 mdbook test
 ```
 
-The executable book example checks publication pacing, lease renewal, and IPv4/IPv6 repair batching.
+The executable book example checks publication pacing, lease renewal, and IPv4/IPv6 referral batching.

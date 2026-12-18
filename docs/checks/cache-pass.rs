@@ -9,8 +9,8 @@ const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 const MAX_PEERS: usize = 1999;
 const PUBLICATIONS_PER_TICK: usize = 250;
 const MESSAGE_TAG_BYTES: usize = 1;
-const REPAIR_OVERHEAD: usize = MESSAGE_TAG_BYTES + 4; // Two socket counts.
-const REPAIR_COPY_RATE: u64 = 500; // Bytes per second.
+const REFERRAL_OVERHEAD: usize = MESSAGE_TAG_BYTES + 4; // Two socket counts.
+const REFERRAL_COPY_RATE: u64 = 500; // Bytes per second.
 const LOCAL: char = 'B';
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,16 +42,16 @@ struct OutgoingPeer {
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Direct, // Publications and snapshot updates.
-    Repair,
+    Referral,
 }
-use Kind::{Direct, Repair};
+use Kind::{Direct, Referral};
 
 impl Kind {
     // Bytes per second and burst in bytes.
     fn limit(self) -> (u64, u64) {
         match self {
             Direct => (16, 2_048),
-            Repair => (512, 262_144),
+            Referral => (512, 262_144),
         }
     }
 }
@@ -69,14 +69,14 @@ struct Sender {
     incoming: BTreeMap<char, u64>,
     outgoing: BTreeMap<char, OutgoingPeer>,
     read_budgets: BTreeMap<(char, Kind), ReadBudget>,
-    // Our copy of each recipient's repair budget. It survives reconnects.
-    repair_sent: BTreeMap<char, ReadBudget>,
+    // Our copy of each recipient's referral budget. It survives reconnects.
+    referral_sent: BTreeMap<char, ReadBudget>,
     next_tick: u64,
     // Recipient and last visited key of a pass spanning multiple ticks.
     pass: Option<(char, Option<char>)>,
     last_direct_peer: Option<char>,
     direct_writes: BTreeMap<char, Entry>,
-    repair_write: Option<(char, Vec<u8>)>,
+    referral_write: Option<(char, Vec<u8>)>,
 }
 
 impl Sender {
@@ -161,7 +161,7 @@ impl Sender {
         }
     }
 
-    // The socket that a repair pass may list for this key.
+    // The socket that a referral pass may list for this key.
     fn eligible(&self, key: char, now: u64) -> Option<SocketAddr> {
         let cached = self.slots.get(&key)?.as_ref()?;
         let socket = cached.record.beacon_socket;
@@ -182,20 +182,20 @@ impl Sender {
             .filter_map(|&key| self.eligible(key, now))
             .map(|socket| if socket.is_ipv4() { 6 } else { 18 })
             .sum();
-        let per_message = MAX_MESSAGE_BYTES - REPAIR_OVERHEAD - 18;
-        sockets + REPAIR_OVERHEAD * (sockets / per_message + 1)
+        let per_message = MAX_MESSAGE_BYTES - REFERRAL_OVERHEAD - 18;
+        sockets + REFERRAL_OVERHEAD * (sockets / per_message + 1)
     }
 
-    // Bytes of repair that the recipient's budget still covers, by our count.
-    fn repair_credit(&mut self, peer: char, now_ms: u64) -> &mut ReadBudget {
-        let capacity = Repair.limit().1 * 1000;
-        let budget = self.repair_sent.entry(peer).or_insert(ReadBudget {
+    // Bytes of referral that the recipient's budget still covers, by our count.
+    fn referral_credit(&mut self, peer: char, now_ms: u64) -> &mut ReadBudget {
+        let capacity = Referral.limit().1 * 1000;
+        let budget = self.referral_sent.entry(peer).or_insert(ReadBudget {
             last_ms: now_ms,
             credit: capacity,
         });
         // Refill a little slower than the recipient does.
         let elapsed = now_ms - budget.last_ms;
-        budget.credit = capacity.min(budget.credit + elapsed * REPAIR_COPY_RATE);
+        budget.credit = capacity.min(budget.credit + elapsed * REFERRAL_COPY_RATE);
         budget.last_ms = now_ms;
         budget
     }
@@ -226,14 +226,14 @@ impl Sender {
         } else {
             0
         };
-        if self.repair_credit(id, now).credit < needed as u64 * 1000 {
+        if self.referral_credit(id, now).credit < needed as u64 * 1000 {
             return;
         }
         let direct_bytes = self
             .direct_writes
             .get(&id)
             .map_or(0, |entry| MESSAGE_TAG_BYTES + entry.size);
-        let mut size = REPAIR_OVERHEAD;
+        let mut size = REFERRAL_OVERHEAD;
         let mut sockets = Vec::new();
         let lower_bound = last_key.map_or(Unbounded, Excluded);
         let mut last_visited = last_key;
@@ -255,7 +255,7 @@ impl Sender {
             last_visited = Some(key);
         }
         // Abandon the pass if our copy cannot cover this message.
-        let copy = self.repair_credit(id, now);
+        let copy = self.referral_credit(id, now);
         if copy.credit < size as u64 * 1000 {
             self.pass = None;
             return;
@@ -263,8 +263,8 @@ impl Sender {
         copy.credit -= size as u64 * 1000;
         if !sockets.is_empty() {
             assert!(
-                self.repair_write
-                    .replace((id, repair_message(&sockets)))
+                self.referral_write
+                    .replace((id, referral_message(&sockets)))
                     .is_none()
             );
         }
@@ -300,10 +300,10 @@ impl Sender {
     }
 }
 
-fn repair_message(sockets: &[SocketAddr]) -> Vec<u8> {
+fn referral_message(sockets: &[SocketAddr]) -> Vec<u8> {
     let v4 = sockets.iter().filter(|s| s.is_ipv4()).count();
     let v6 = sockets.len() - v4;
-    let size = REPAIR_OVERHEAD + 6 * v4 + 18 * v6;
+    let size = REFERRAL_OVERHEAD + 6 * v4 + 18 * v6;
     assert!(sockets.len() <= MAX_PEERS + 1 && size <= MAX_MESSAGE_BYTES);
     let mut message = Vec::with_capacity(size);
     message.push(2);
@@ -328,11 +328,11 @@ fn contact(owner: char, contents_id: u8) -> Entry {
     }
 }
 
-fn check_repair() {
+fn check_referral() {
     let ipv4 = "192.0.2.1:8000".parse().unwrap();
     let ipv6 = "[2001:db8::1]:8001".parse().unwrap();
     assert_eq!(
-        repair_message(&[ipv6, ipv4]),
+        referral_message(&[ipv6, ipv4]),
         [
             2, 1, 0, 192, 0, 2, 1, 0x40, 0x1f, 1, 0, 0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0,
             0, 0, 0, 1, 0x41, 0x1f,
@@ -341,7 +341,7 @@ fn check_repair() {
     let full_v4: Vec<_> = (1..=2000)
         .map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
         .collect();
-    let message = repair_message(&full_v4);
+    let message = referral_message(&full_v4);
     assert_eq!(message.len(), 12_005);
     assert_eq!(&message[..3], &[2, 0xd0, 0x07]);
     assert_eq!(&message[message.len() - 2..], &[0, 0]);
@@ -368,20 +368,26 @@ fn check_repair() {
     // ANCHOR: example
     // B received A's ContactInfo directly. So far only B's own IPv4 socket is eligible.
     b.send_tick(0, Some('C'));
-    assert_eq!(b.repair_write.take(), Some(('C', repair_message(&[ipv4]))));
+    assert_eq!(
+        b.referral_write.take(),
+        Some(('C', referral_message(&[ipv4])))
+    );
     b.direct_writes.clear();
     b.outgoing.get_mut(&'A').unwrap().checked_socket = Some(ipv6);
     b.send_tick(125, Some('A'));
-    assert!(b.repair_write.is_none());
+    assert!(b.referral_write.is_none());
     b.send_tick(250, Some('C'));
     assert_eq!(
-        b.repair_write.take(),
-        Some(('C', repair_message(&[ipv4, ipv6])))
+        b.referral_write.take(),
+        Some(('C', referral_message(&[ipv4, ipv6])))
     );
     // ANCHOR_END: example
     b.disconnect('A', Outgoing);
     b.send_tick(500, Some('C'));
-    assert_eq!(b.repair_write.take(), Some(('C', repair_message(&[ipv4]))));
+    assert_eq!(
+        b.referral_write.take(),
+        Some(('C', referral_message(&[ipv4])))
+    );
 }
 
 fn check_renewal() {
@@ -410,27 +416,27 @@ fn check_renewal() {
     let deadline = RENEWAL_MS + LEASE_MS;
     node.send_tick(deadline - TICK_MS, Some('A'));
     assert_eq!(
-        node.repair_write.take(),
+        node.referral_write.take(),
         Some((
             'A',
-            repair_message(&[peer.beacon_socket, local.beacon_socket])
+            referral_message(&[peer.beacon_socket, local.beacon_socket])
         ))
     );
     assert_eq!(node.direct_writes.remove(&'A'), Some(local.clone()));
     node.send_tick(deadline, Some('A'));
     assert_eq!(
-        node.repair_write.take(),
-        Some(('A', repair_message(&[local.beacon_socket])))
+        node.referral_write.take(),
+        Some(('A', referral_message(&[local.beacon_socket])))
     );
 
     // The active connection can restore the same record after expiry.
     node.receive_publication('A', Incoming(2), peer.clone(), deadline);
     node.send_tick(deadline + TICK_MS, Some('A'));
     assert_eq!(
-        node.repair_write.take(),
+        node.referral_write.take(),
         Some((
             'A',
-            repair_message(&[peer.beacon_socket, local.beacon_socket])
+            referral_message(&[peer.beacon_socket, local.beacon_socket])
         ))
     );
 }
@@ -458,18 +464,18 @@ fn check_pass_limits() {
         let sample = if tick == 0 { first } else { other };
         node.send_tick(tick as u64 * TICK_MS, Some(sample));
         assert_eq!(
-            node.repair_write.take(),
-            Some((first, repair_message(&sockets[offset..offset + count])))
+            node.referral_write.take(),
+            Some((first, referral_message(&sockets[offset..offset + count])))
         );
         node.direct_writes.clear();
         offset += count;
     }
     assert!(node.pass.is_none());
     node.send_tick(750, Some(other));
-    assert_eq!(node.repair_write.take().unwrap().0, other);
+    assert_eq!(node.referral_write.take().unwrap().0, other);
 }
 
-fn check_repair_copy() {
+fn check_referral_copy() {
     let mut node = Sender::default();
     for owner in [LOCAL, 'A'] {
         node.slots.insert(owner, None);
@@ -484,21 +490,21 @@ fn check_repair_copy() {
     connect(&mut node);
     // A pass over two IPv4 sockets takes 17 bytes from a full copy.
     node.send_tick(0, Some('A'));
-    assert_eq!(node.repair_write.take().unwrap().1.len(), 17);
-    assert_eq!(node.repair_sent[&'A'].credit, (262_144 - 17) * 1000);
+    assert_eq!(node.referral_write.take().unwrap().1.len(), 17);
+    assert_eq!(node.referral_sent[&'A'].credit, (262_144 - 17) * 1000);
 
     // An empty copy rules the recipient out, also after a reconnect.
-    node.repair_sent.get_mut(&'A').unwrap().credit = 0;
+    node.referral_sent.get_mut(&'A').unwrap().credit = 0;
     node.disconnect('A', Outgoing);
     connect(&mut node);
     node.next_tick = 0;
     node.send_tick(0, Some('A'));
-    assert!(node.repair_write.is_none());
+    assert!(node.referral_write.is_none());
 
     // 250 ms refill 125 bytes, enough for the 17-byte pass.
     node.send_tick(250, Some('A'));
-    assert_eq!(node.repair_write.take().unwrap().1.len(), 17);
-    assert_eq!(node.repair_sent[&'A'].credit, 125_000 - 17_000);
+    assert_eq!(node.referral_write.take().unwrap().1.len(), 17);
+    assert_eq!(node.referral_sent[&'A'].credit, 125_000 - 17_000);
 }
 
 fn check_full_mesh_publication() {
@@ -526,10 +532,10 @@ fn check_full_mesh_publication() {
 }
 
 fn main() {
-    check_repair();
+    check_referral();
     check_renewal();
     check_pass_limits();
-    check_repair_copy();
+    check_referral_copy();
     check_full_mesh_publication();
 
     let mut node = Sender::default();
@@ -543,19 +549,22 @@ fn main() {
     };
     // Each kind starts with its own full burst.
     assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 0), 2_048);
-    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 0), 262_144);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Referral, 0), 262_144);
     // A reconnect keeps the spent budgets.
     node.disconnect('A', Incoming(1));
     node.admit('A', Incoming(1));
     assert_eq!(read(&mut node, 'A', Outgoing, Direct, 0), 0);
     assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 125), 2);
-    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 125), 64);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Referral, 125), 64);
     assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 125), 0);
     assert_eq!(read(&mut node, 'C', Incoming(1), Direct, 125), 2_048);
     assert_eq!(read(&mut node, 'U', Incoming(1), Direct, 125), 0);
     // Empty budgets refill in 128 and 512 seconds.
     assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 10_125), 160);
-    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 10_125), 5_120);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Referral, 10_125), 5_120);
     assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 138_125), 2_048);
-    assert_eq!(read(&mut node, 'A', Incoming(1), Repair, 522_125), 262_144);
+    assert_eq!(
+        read(&mut node, 'A', Incoming(1), Referral, 522_125),
+        262_144
+    );
 }

@@ -16,7 +16,7 @@ struct Args {
     #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u16).range(1..))]
     seeds: Vec<u16>,
 
-    /// Repair period for each validator in milliseconds.
+    /// Referral period for each validator in milliseconds.
     #[arg(long, default_value_t = 250, value_parser = clap::value_parser!(u32).range(1..))]
     tick_ms: u32,
 

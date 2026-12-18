@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="330" viewBox="0 0 720 330" role="img" aria-labelledby="title desc">
-  <title id="title">Beacon publication and repair</title>
-  <desc id="desc">A refreshes its ContactInfo with B and C. B chooses D for repair and sends A’s verified Beacon socket. D dials A and sends its own ContactInfo. A dials D back and sends its ContactInfo to D.</desc>
+  <title id="title">Beacon publication and referral</title>
+  <desc id="desc">A refreshes its ContactInfo with B and C. B chooses D for a referral and sends A’s verified Beacon socket. D dials A and sends its own ContactInfo. A dials D back and sends its ContactInfo to D.</desc>
   <style>
     text { font-family: system-ui, sans-serif; fill: #172033; text-anchor: middle; }
     .name { font-size: 19px; font-weight: 650; }
@@ -31,9 +31,9 @@
   <text x="252" y="198" class="detail">Direct from A</text>
   <path class="arrow" stroke-dasharray="5 3" d="M475 99 H563"/>
   <path class="arrow" d="M554 94 L563 99 L554 104"/>
-  <text x="521" y="87" class="detail">Repair</text>
+  <text x="521" y="87" class="detail">Referral</text>
 
-  <text x="360" y="274" class="detail">B chooses D for repair and pushes A’s Beacon socket.</text>
+  <text x="360" y="274" class="detail">B chooses D for a referral and pushes A’s Beacon socket.</text>
   <rect x="16" y="289" width="688" height="31" rx="5" fill="#f1f5f9"/>
   <text x="360" y="310" class="detail">D dials A. A dials back and sends its ContactInfo to D.</text>
 </svg>
