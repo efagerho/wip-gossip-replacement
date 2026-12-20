@@ -12,13 +12,10 @@ A link to a plain "section" stays in this chapter.
 
 ## 1. Enforcing the limits
 
-A receiver enforces the limits strictly. An honest validator stays inside them
-without coordination, and a peer that exceeds one has left the protocol.
-
 ### Enforcing the read budgets
 
-The [rate limit tables](beacon-limits.md#1-rate-limits) give the two read budgets for each peer and derive their
-values. This subsection states how to apply them.
+Each peer has two [read budgets](beacon-limits.md#1-rate-limits), one for direct messages and one for
+referral messages.
 
 **Charging.** Charge a direct message as a whole before reading it, and charge
 a referral message byte by byte as it is read. Count the tag, and count
@@ -36,12 +33,10 @@ the budget. If its ContactInfo changes faster than the budget allows, it sends
 only the newest record once the budget refills.
 
 **Staying inside the referral budget.** A sender's own pacing keeps it inside
-the budget, and it keeps no count of what a recipient has read. The largest
-honest load on one recipient is 164 bytes per second, against a refill of 512,
-and the capacity holds about ten full IPv4 passes.
-
-A recipient whose budget is empty stops reading. Its connection is then not
-writable, so the sender abandons the pass and chooses again on the next tick.
+the budget, and it keeps no count of what a recipient has read. If a
+recipient's budget is empty anyway, the recipient stops reading. Its
+connection is then not writable, so the sender abandons the pass and chooses
+again on the next tick.
 A full IPv4 pass behind an empty budget takes 47 seconds to read, and a full
 IPv6 pass takes 141 seconds. Both leave the next publication inside the
 15-minute lease.
@@ -182,12 +177,9 @@ from an unknown address. The token is accepted once, so it makes one dial
 known and not its address. The address becomes known when the peer's
 publication arrives.
 
-This document does not set the values of these limits. They depend on how
-many handshakes a validator can afford, which has to be measured. The
-[limits chapter](beacon-limits.md) lists them as open.
-
-**Benchmark.** Measure the following on validator hardware, alongside the
-validator's normal load.
+**Benchmark.** The values of these limits are [open](beacon-limits.md#1-rate-limits). They depend on how
+many handshakes a validator can afford. Measure the following on validator
+hardware, alongside the validator's normal load.
 
 - The CPU time of a completed handshake on the accepting side.
 - The CPU time of a handshake that the dialer abandons after the accepting
@@ -213,7 +205,10 @@ ban on each repeat, on the ban schedule. The ban applies to known and
 unknown sources alike, because no honest implementation sends a proof
 that fails. The Retry token or return token proves that the source received a packet at the
 address, so a host cannot get another host's address banned by spoofing it.
-When the ban list is full, evict the ban that expires soonest.
+A ban covers every host behind the address. An attacker that shares an
+address with a validator, or sits on the path to it, can therefore get that
+address banned for up to an hour. When the ban list is full, evict the ban
+that expires soonest.
 
 **State for each source.** Forget a source's block or ban entry when its
 doubling resets. Drop a source's handshake bucket once it is full again,
@@ -302,9 +297,7 @@ limit for one message, and close the connection once a peer's handshake
 messages exceed the limit for their total. The [limits chapter](beacon-limits.md#2-size-limits) gives both. In Quinn, `TransportConfig::crypto_buffer_size` sets the
 total.
 
-The algorithm of the node key, its code point in TLS, and the encoding of
-the key in a certificate are open. Every implementation must use the same
-choice.
+
 
 ### Handshake size
 
@@ -383,11 +376,10 @@ No reply may be larger than the packet that caused it.
 ### Pending connection attempts
 
 A QUIC stack holds each attempt, with the datagrams that follow it, until the
-application accepts or rejects it. Set these limits explicitly. Library
-defaults are sized for general servers and are far too large for Beacon.
-
-The [limits chapter](beacon-limits.md#2-size-limits) gives the three limits: the number of pending attempts, the bytes
-buffered for one attempt, and the bytes buffered for all of them.
+application accepts or rejects it. Set the three limits in the [limits chapter](beacon-limits.md#2-size-limits)
+explicitly: the number of pending attempts, the bytes buffered for one
+attempt, and the bytes buffered for all of them. Library defaults are sized
+for general servers and are far too large for Beacon.
 
 ### Streams and flow control
 
@@ -418,11 +410,10 @@ carry no message bytes, and each one costs a decryption. [Section 1](#enforcing-
 - **Polling.** If the stack only reports the count, read it for every
   connection at least once per second, charge the difference to the bucket,
   and close the connection when the bucket is empty. Reading the count must
-  not take a lock that other connections share.
-- **Reaction time.** Polling detects a flood and does not prevent it. Between
-  two readings a peer can send any number of datagrams, and the stack
-  processes all of them. A stack that charges the bucket as each datagram
-  arrives removes that gap.
+  not take a lock that other connections share. Polling detects a flood and
+  does not prevent it, because the stack processes every datagram that
+  arrives between two readings. A stack that charges the bucket as each
+  datagram arrives removes that gap.
 - **Count after decryption if possible.** A count taken before decryption
   includes forged datagrams. An attacker on the path, who sees the connection
   ID, can then inflate a peer's count and get its connection closed. Forged
@@ -519,24 +510,11 @@ the [limits chapter](beacon-limits.md#1-rate-limits). When
 the period ends, start the referrer's dial window at 1 and its record of
 dialed hints empty.
 
-### Admitting handshakes
-
-- **Validate before counting.** Apply the handshake limits, blocks, and bans
-  in [section 1](#handshakes) only to a source that a Retry token or a return token has validated. A limit
-  keyed by an unvalidated address lets anyone exhaust another host's budget.
-- **IPv6 sources.** One host can use every address in its /64, so limits,
-  blocks, and bans keyed by the full address do not bind it. [Section 1](#handshakes) keys
-  them by /64.
-- **Shared addresses.** A ban covers every host behind the address. An
-  attacker that shares an address with a validator, or sits on the path to it,
-  can get that address banned for up to an hour.
-
 ### Reconnecting after a violation
 
 A peer whose connection was closed for a protocol violation can dial again at
-once, and each attempt costs the accepting side a handshake.
-
-After closing a connection for a violation, refuse that identity's incoming
+once, and each attempt costs the accepting side a handshake. After closing a
+connection for a violation, refuse that identity's incoming
 connections on the refusal schedule in the [limits chapter](beacon-limits.md#1-rate-limits). The handshake must complete before the identity is known, so close
 a refused connection as soon as the peer is authenticated. The per-source
 handshake limit bounds the cost of those handshakes.
@@ -589,8 +567,8 @@ open issues of the protocol itself.
 - **Held changes.** While the bucket for changed records is empty, peers keep
   an honest validator's old record for up to 5 minutes after its fifth change
   in a row.
-- **Bans on shared addresses.** [Section 3](#admitting-handshakes) describes how an attacker gets a
-  validator's address banned.
+- **Bans on shared addresses.** An attacker that shares a validator's address, or sits
+  on the path to it, can get that address [banned](#handshakes).
 - **Hint failure budget.** Colluding referrers can keep the budget of 64
   failed hint dials per minute used up and pause hint dialing. Redials and
   dials to published sockets continue.
