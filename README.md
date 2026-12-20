@@ -1,6 +1,6 @@
 # Beacon - A Gossip Replacement
 
-[Beacon](docs/gossip-replacement-design.md) is a push-only protocol for validator discovery. The Rust simulator measures how long a joining validator takes to learn every Beacon socket and verify every owner's ContactInfo.
+[Beacon](docs/gossip-replacement-design.md) is a push-only protocol for validator discovery. The book has three chapters: the [protocol](docs/gossip-replacement-design.md), its [limits](docs/beacon-limits.md), and an [implementation on QUIC](docs/beacon-implementation.md). The Rust simulator measures how long a joining validator takes to learn every Beacon socket and verify every owner's ContactInfo.
 
 ## Read the book
 
@@ -28,11 +28,11 @@ The `--validators` count includes participating backups. Use `--validators 2000`
 
 The clock starts when the newcomer dials its seed peers. All other nodes know every resident’s IPv4 Beacon socket. Each resident has an independent referral timer phase and chooses one writable peer uniformly per pass. It sends up to 2,729 sockets in node-key order per tick. A pass over 4,000 sockets sends the remaining 1,271 to the same recipient on the next tick. Each message arrives after half an RTT.
 
-Checks run concurrently. For each fresh dial the model charges one RTT to validate the return path, one RTT to authenticate the channel, and half an RTT to deliver the dialer's first ContactInfo. The return dial starts on receipt and takes the same time. At the default RTT, the pair completes in 500 ms, all network time. A resident can then advertise the newcomer or select it as a referral destination. [QUIC implementation](docs/beacon-implementation.md#2-quic-implementation)
+Checks run concurrently. Every connection is set up with a QUIC handshake that yields a mutually authenticated channel. For each fresh dial the model charges one RTT for the Retry, one RTT for the Initial and the accepting side's handshake flight, which authenticates the accepting side, and half an RTT for the dialer's handshake flight, which authenticates the dialer and carries its first ContactInfo. The return dial starts on receipt. It presents the return token from that publication, so it skips the validation RTT and takes 1.5 RTT. At the default RTT, the pair completes in 400 ms, all network time. A resident can then advertise the newcomer or select it as a referral destination. [QUIC implementation](docs/beacon-implementation.md#2-quic-implementation)
 
 `--verify-ms` optionally adds a fixed local delay before the first publication in a pair of dials. The newcomer learns a resident's socket as soon as it receives that resident's publication or a referral containing the socket. Verification finishes when both dials complete. To reproduce the earlier experiment with instantaneous referral delivery and a fixed 500 ms check, use `--rtt-ms 0 --verify-ms 500`.
 
-The simulator samples the newcomer's key position and seed peers for each split-pass trial. At verification, a resident can be midway through a pass to an existing peer. It can forward the newcomer's socket on that pass if the key is still ahead of the cursor. The newcomer starts checks as soon as each chunk arrives. Checks already in progress keep their original completion times. The model omits transport loss, bandwidth contention, partitions, and handshake queues.
+The simulator samples the newcomer's key position and seed peers for each split-pass trial. At verification, a resident can be midway through a pass to an existing peer. It can forward the newcomer's socket on that pass if the key is still ahead of the cursor. The newcomer starts checks as soon as each chunk arrives. Checks already in progress keep their original completion times. The newcomer's hint dials pass a window for each referrer. The window starts at `--hint-window` dials, 16 by default, and widens by one each time a dial authenticates its peer, two RTT after it starts. Dials by residents and dials to seeds do not pass a window. The model omits transport loss, bandwidth contention, partitions, and handshake queues.
 
 ## Check the repository
 
@@ -43,4 +43,4 @@ mdbook build
 mdbook test
 ```
 
-The executable book example checks publication pacing, lease renewal, and IPv4/IPv6 referral batching.
+The executable book example checks publication pacing, lease renewal, IPv4/IPv6 referral batching, and the read budgets.

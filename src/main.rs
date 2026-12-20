@@ -28,6 +28,10 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     verify_ms: u32,
 
+    /// Hint dials the newcomer may have in flight for one referrer at the start. Each completed dial adds one.
+    #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u32).range(1..))]
+    hint_window: u32,
+
     /// Independent joins to simulate per bootstrap node count.
     #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u32).range(1..))]
     trials: u32,
@@ -57,11 +61,18 @@ fn main() {
         tick_ms: args.tick_ms,
         rtt_ms: args.rtt_ms,
         verification_ms: args.verify_ms,
+        hint_window: args.hint_window as usize,
     };
     let mut rng = Mt64::new(args.rng_seed);
     println!(
-        "{} Beacon sockets, {} ms ticks, {} ms RTT, {} ms local processing per check, {} trials per seed count, RNG seed {}\n",
-        args.validators, args.tick_ms, args.rtt_ms, args.verify_ms, args.trials, args.rng_seed
+        "{} Beacon sockets, {} ms ticks, {} ms RTT, {} ms local processing per check, hint window {}, {} trials per seed count, RNG seed {}\n",
+        args.validators,
+        args.tick_ms,
+        args.rtt_ms,
+        args.verify_ms,
+        args.hint_window,
+        args.trials,
+        args.rng_seed
     );
     println!(
         "| Seeds | Median to all sockets | Median to all verified ContactInfos | 95th percentile to all verified |"

@@ -3,14 +3,13 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::ops::Bound::{Excluded, Unbounded};
 
 const TICK_MS: u64 = 250;
-const RENEWAL_MS: u64 = 120_000;
+const RENEWAL_MS: u64 = 300_000;
 const LEASE_MS: u64 = 900_000;
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 const MAX_PEERS: usize = 1999;
 const PUBLICATIONS_PER_TICK: usize = 250;
 const MESSAGE_TAG_BYTES: usize = 1;
 const REFERRAL_OVERHEAD: usize = MESSAGE_TAG_BYTES + 4; // Two socket counts.
-const REFERRAL_COPY_RATE: u64 = 500; // Bytes per second.
 const LOCAL: char = 'B';
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +49,7 @@ impl Kind {
     // Bytes per second and burst in bytes.
     fn limit(self) -> (u64, u64) {
         match self {
-            Direct => (16, 2_048),
+            Direct => (8, 4_096),
             Referral => (512, 262_144),
         }
     }
@@ -69,8 +68,6 @@ struct Sender {
     incoming: BTreeMap<char, u64>,
     outgoing: BTreeMap<char, OutgoingPeer>,
     read_budgets: BTreeMap<(char, Kind), ReadBudget>,
-    // Our copy of each recipient's referral budget. It survives reconnects.
-    referral_sent: BTreeMap<char, ReadBudget>,
     next_tick: u64,
     // Recipient and last visited key of a pass spanning multiple ticks.
     pass: Option<(char, Option<char>)>,
@@ -174,32 +171,6 @@ impl Sender {
         checked.then_some(socket)
     }
 
-    // An upper bound on the bytes of one complete pass.
-    fn pass_bytes(&self, now: u64) -> usize {
-        let sockets: usize = self
-            .slots
-            .keys()
-            .filter_map(|&key| self.eligible(key, now))
-            .map(|socket| if socket.is_ipv4() { 6 } else { 18 })
-            .sum();
-        let per_message = MAX_MESSAGE_BYTES - REFERRAL_OVERHEAD - 18;
-        sockets + REFERRAL_OVERHEAD * (sockets / per_message + 1)
-    }
-
-    // Bytes of referral that the recipient's budget still covers, by our count.
-    fn referral_credit(&mut self, peer: char, now_ms: u64) -> &mut ReadBudget {
-        let capacity = Referral.limit().1 * 1000;
-        let budget = self.referral_sent.entry(peer).or_insert(ReadBudget {
-            last_ms: now_ms,
-            credit: capacity,
-        });
-        // Refill a little slower than the recipient does.
-        let elapsed = now_ms - budget.last_ms;
-        budget.credit = capacity.min(budget.credit + elapsed * REFERRAL_COPY_RATE);
-        budget.last_ms = now_ms;
-        budget
-    }
-
     fn send_tick(&mut self, now: u64, sampled_peer: Option<char>) {
         if now < self.next_tick {
             return;
@@ -218,15 +189,6 @@ impl Sender {
             return;
         };
         if peer.blocked || peer.last_sent.is_none() {
-            return;
-        }
-        // A real sender samples only among recipients that can afford the pass.
-        let needed = if last_key.is_none() {
-            self.pass_bytes(now)
-        } else {
-            0
-        };
-        if self.referral_credit(id, now).credit < needed as u64 * 1000 {
             return;
         }
         let direct_bytes = self
@@ -254,13 +216,6 @@ impl Sender {
             }
             last_visited = Some(key);
         }
-        // Abandon the pass if our copy cannot cover this message.
-        let copy = self.referral_credit(id, now);
-        if copy.credit < size as u64 * 1000 {
-            self.pass = None;
-            return;
-        }
-        copy.credit -= size as u64 * 1000;
         if !sockets.is_empty() {
             assert!(
                 self.referral_write
@@ -475,38 +430,6 @@ fn check_pass_limits() {
     assert_eq!(node.referral_write.take().unwrap().0, other);
 }
 
-fn check_referral_copy() {
-    let mut node = Sender::default();
-    for owner in [LOCAL, 'A'] {
-        node.slots.insert(owner, None);
-        node.store(owner, contact(owner, 1), 0);
-    }
-    let connect = |node: &mut Sender| {
-        node.admit('A', Outgoing);
-        let peer = node.outgoing.get_mut(&'A').unwrap();
-        peer.last_sent = Some((1, 0));
-        peer.checked_socket = Some(contact('A', 1).beacon_socket);
-    };
-    connect(&mut node);
-    // A pass over two IPv4 sockets takes 17 bytes from a full copy.
-    node.send_tick(0, Some('A'));
-    assert_eq!(node.referral_write.take().unwrap().1.len(), 17);
-    assert_eq!(node.referral_sent[&'A'].credit, (262_144 - 17) * 1000);
-
-    // An empty copy rules the recipient out, also after a reconnect.
-    node.referral_sent.get_mut(&'A').unwrap().credit = 0;
-    node.disconnect('A', Outgoing);
-    connect(&mut node);
-    node.next_tick = 0;
-    node.send_tick(0, Some('A'));
-    assert!(node.referral_write.is_none());
-
-    // 250 ms refill 125 bytes, enough for the 17-byte pass.
-    node.send_tick(250, Some('A'));
-    assert_eq!(node.referral_write.take().unwrap().1.len(), 17);
-    assert_eq!(node.referral_sent[&'A'].credit, 125_000 - 17_000);
-}
-
 fn check_full_mesh_publication() {
     let mut node = Sender::default();
     node.slots.insert(LOCAL, None);
@@ -535,7 +458,6 @@ fn main() {
     check_referral();
     check_renewal();
     check_pass_limits();
-    check_referral_copy();
     check_full_mesh_publication();
 
     let mut node = Sender::default();
@@ -548,21 +470,21 @@ fn main() {
         node.permitted_read(peer, side, kind, now, 1 << 20)
     };
     // Each kind starts with its own full burst.
-    assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 0), 2_048);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 0), 4_096);
     assert_eq!(read(&mut node, 'A', Incoming(1), Referral, 0), 262_144);
     // A reconnect keeps the spent budgets.
     node.disconnect('A', Incoming(1));
     node.admit('A', Incoming(1));
     assert_eq!(read(&mut node, 'A', Outgoing, Direct, 0), 0);
-    assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 125), 2);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 125), 1);
     assert_eq!(read(&mut node, 'A', Incoming(1), Referral, 125), 64);
     assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 125), 0);
-    assert_eq!(read(&mut node, 'C', Incoming(1), Direct, 125), 2_048);
+    assert_eq!(read(&mut node, 'C', Incoming(1), Direct, 125), 4_096);
     assert_eq!(read(&mut node, 'U', Incoming(1), Direct, 125), 0);
-    // Empty budgets refill in 128 and 512 seconds.
-    assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 10_125), 160);
+    // Both empty budgets refill in 512 seconds.
+    assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 10_125), 80);
     assert_eq!(read(&mut node, 'A', Incoming(1), Referral, 10_125), 5_120);
-    assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 138_125), 2_048);
+    assert_eq!(read(&mut node, 'A', Incoming(1), Direct, 522_125), 4_096);
     assert_eq!(
         read(&mut node, 'A', Incoming(1), Referral, 522_125),
         262_144

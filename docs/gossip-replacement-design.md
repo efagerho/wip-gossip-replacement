@@ -22,8 +22,9 @@ If that identity has a backup, the validator keeps a separate record for it.
 
 This summary describes which messages the protocol sends and why. It leaves
 out every limit, timer value, and buffer. The later sections give the
-protocol details. The chapter on limits and implementation gives the limits
-and the requirements on the transport.
+protocol details. The [limits chapter](beacon-limits.md) gives the limits, and the
+[implementation chapter](beacon-implementation.md) gives the requirements on
+the transport.
 
 1. **Joining.** A newcomer dials the Beacon socket of one or more participants, 
    its seeds. The peers authenticate each other as roster identities.
@@ -43,7 +44,7 @@ and the requirements on the transport.
    fixed interval, and at once when the record changes. A record that is not
    renewed expires, so a validator that stops drops out of its peers' lists.
 6. **Snapshot update.** A validator that produces snapshots sends its
-   SnapshotHashes to every peer whenever the record changes. A bootstrapping
+   SnapshotHashes to every peer on every second change of the record. A bootstrapping
    validator uses these records to choose a snapshot.
 7. **Redial.** A validator keeps dialing the last verified socket of every
    roster identity it has lost. One successful redial reconnects the two
@@ -67,7 +68,7 @@ takes the roster from the validator's existing stake tracking.
 public key. That key is the identity's node key in this document. Two peers
 set up their authenticated channel by each proving possession of the private
 key that matches its node key. A vote account without such a key cannot take
-part. The protocol does not depend on the signature algorithm.
+part. The protocol does not depend on the key's algorithm.
 
 **Roster size.** Near an epoch boundary the roster holds the identities of
 two epochs, so Beacon admits at most 8,000 identities. If stake tracking ever
@@ -110,7 +111,9 @@ address. What the proof buys depends on the transport.
   through.
 - **A saved round trip.** A transport that checks the address of every new
   dialer with an extra exchange, as QUIC does with a Retry, can skip the
-  exchange for a dial with a valid token.
+    exchange for a dial with a valid token.
+
+Three rules govern a token.
 
 - **Issuing.** A publication has an optional return token. Include one in
   every publication to a peer that has no incoming connection to this
@@ -120,10 +123,6 @@ address. What the proof buys depends on the transport.
 - **Reissuing.** When the incoming connection from a peer is lost, send that
   peer a publication with a token at once, at most once every 60 seconds.
   Every renewal then carries a token until the peer connects again.
-- **Using.** The receiver keeps the newest token from each identity. A
-  publication without a token leaves the stored token in place. When the
-  receiver dials that identity's Beacon socket, it presents the token in its
-  first packet. A valid token validates the address at once.
 - **Accepting.** Accept a token once, from the address it names, before it
   expires. Treat any other token as absent, and handle the packet as one
   without a token. A token validates an address only. The handshake still
@@ -153,8 +152,21 @@ Beacon needs the following from the channel between two peers.
 - A check of the return path before the accepting side does expensive work.
 - A place in the dialer's first packet for a return token.
 
-Any transport with these properties can carry Beacon. Implementation section 2 specifies the
+Any transport with these properties can carry Beacon. [Implementation section 2](beacon-implementation.md#2-quic-implementation) specifies the
 use of QUIC.
+
+**No state before the dialer is identified.** The transport should also let
+the accepting side keep no state for a dial until it has established the
+dialer's identity. Only roster identities could then make a validator hold
+state, and the roster bounds them. A handshake in which the dialer proves its
+key in its first message has this property.
+
+QUIC does not have it. A Retry validates the address without state, but TLS
+1.3 has the accepting side answer first, and the dialer's certificate and
+proof arrive only in its second flight. The accepting side must hold the
+connection and its handshake state for that round trip, for any host with a
+valid token. A return token does not change this. It shows that the dialer
+was given the token, and it proves no key. The [handshake limits](beacon-implementation.md#handshakes) bound this state and cannot remove it.
 
 ### Connection lifecycle
 
@@ -166,9 +178,9 @@ Each validator uses its local monotonic clock.
 
 | Timer | When it fires | Action |
 | --- | --- | --- |
-| Beacon send tick | Every 250 ms | Queue due direct messages for up to 250 peers and at most one referral message. |
+| Beacon send tick | Every 250 ms | Queue due direct messages for up to 250 peers and at most one referral message. A first publication does not wait for the tick. |
 | Handshake deadline | 5 s after admission starts | Release resources held by an incomplete handshake. |
-| ContactInfo renewal | Every 2 min for each outgoing peer | Resend the owner's current ContactInfo, even if it has not changed. |
+| ContactInfo renewal | Every 5 min for each outgoing peer | Resend the owner's current ContactInfo, even if it has not changed. |
 | ContactInfo lease | 15 min after the last valid publication from the owner | Remove the entry from lookup and referrals, close the owner's incoming connection, and keep its last verified socket for slow redials. Only a valid publication from the owner resets the timer. A later referral hint for the socket can also trigger a new dial. |
 
 If a verified path goes down, stop advertising its socket and keep the peer's
@@ -188,13 +200,13 @@ it has lost.
   sockets on disk and load them at startup. Forget a socket when its identity
   leaves the roster.
 - **Slow redials.** Keep redialing the last verified socket of every roster
-  identity that has no working connection. Implementation section 1 sets the schedule, which
+  identity that has no working connection. The [limits chapter](beacon-limits.md#1-rate-limits) sets the schedule, which
   slows to one dial every 30 to 60 minutes for each identity. Require the expected node key,
   as for any redial.
 - **Seeds.** Treat each configured seed address as a last verified socket that
   never expires, and accept any roster key there.
 
-One successful redial heals a partition. The two peers exchange
+One successful redial by any validator across a partition heals the partition. The two peers exchange
 publications, each side then lists the other's socket in its referrals, and both
 sides rediscover each other as in a cold join.
 
@@ -232,7 +244,7 @@ arrives in the wrong direction, or exceeds the size limit. Close it too if any
 other message arrives before the dialer's first publication. Also close the
 connection if the channel ends mid-message. [wincode reader API](https://docs.rs/wincode/0.6.3/wincode/config/fn.deserialize_from.html)
 
-Limit reads from each authenticated peer with the two budgets in implementation section 1,
+Limit reads from each authenticated peer with the two read budgets of the [limits chapter](beacon-limits.md#1-rate-limits),
 one for direct messages and one for referral messages. The tag assigns every
 byte to one of them.
 
@@ -245,10 +257,15 @@ most one message then waits unsent for any peer.
 
 ### Sending ContactInfo records
 
-A validator sends its ContactInfo when it opens a connection to a peer and
-refreshes the record every **two minutes**. Seven renewals fit in the
-15-minute lease. A validator can send up to 250
-direct messages per 250 ms Beacon tick, and due publications go first. With
+A validator sends its ContactInfo as soon as the handshake of a connection
+it opened completes. This first publication does not wait for the send tick
+and does not count toward the tick's budget. A validator sends one for each
+connection it opens, so its own dials bound them.
+
+The validator then refreshes the record every **five minutes**. Three
+renewals fit in the 15-minute lease, so a record survives a renewal that
+arrives late. A validator can send up to 250 other direct messages per 250 ms
+Beacon tick, and due publications go first. With
 all connections writable, a refresh reaches all 3,999 peers in **16 ticks
 (4 seconds)**.
 
@@ -266,14 +283,15 @@ the validator has verified, or is verifying, for that owner.
 
 - **Same socket.** Do nothing.
 - **No socket yet.** Request a dial to the advertised socket and present the
-  return token from the publication.
+  owner's return token, if the validator holds one.
 - **Different socket.** Request a dial to the new socket and keep the old
   connection. Close the old connection once the new socket verifies. If the
   dial fails, keep the old connection. Referrals stop advertising the old socket
   at once, because the owner's record no longer lists it.
 
-Every dial request passes the dial limits in implementation section 1. A record that differs
-from the stored one also passes the bucket for changed records in implementation section 1.
+Every dial request passes the [dial limits](beacon-implementation.md#dials). A record that differs
+from the stored one also passes the bucket for changed records in the
+[limits chapter](beacon-limits.md#1-rate-limits).
 
 ![A valid publication replaces the owner's stored record and resets its lease. The receiver then compares the Beacon socket with the verified one. It does nothing if they match, dials if it has no socket yet, and otherwise dials the new socket while keeping the old connection until the new socket verifies.](images/beacon-receive.svg)
 
@@ -316,7 +334,7 @@ Beacon decides what follows a mismatch. At a minimum it does this.
 
 A mismatch has honest causes. An operator can move an identity between
 machines, and for a moment the old record names a socket where the other
-identity answers. Section 8 leaves open whether Beacon does more, such as
+identity answers. [Section 8](#rules-not-yet-written) leaves open whether Beacon does more, such as
 penalising the owner.
 
 A service without a handshake cannot be checked this way. Turbine and repair
@@ -366,14 +384,17 @@ Receivers use the record the way Agave uses the gossip record today.
 ### Sending SnapshotHashes records
 
 A validator sends its current record after its ContactInfo when it opens a
-connection to a peer, and again to every peer whenever the record changes.
+connection to a peer, and again to every peer on every second change of the
+record.
 
-The record changes every 200 blocks. A slot takes 200 ms on mainnet, so a
-validator publishes a new record about every 200 × 200 ms = 40 seconds.
+The record changes every 200 blocks. A slot takes 200 ms on mainnet, so the
+record changes about every 200 × 200 ms = 40 seconds, and a validator sends
+an update about every 80 seconds. Only a bootstrapping validator reads these
+records, and a snapshot that is 80 seconds older serves it as well.
 
 Snapshot updates share the budget of 250 direct messages per tick with
 publications. Due publications go first, so a snapshot fan-out cannot delay a
-lease renewal. If the record changes again before a peer's update is queued,
+lease renewal. If a later update is due before a peer's update is queued,
 send that peer only the newest record. With all connections writable, a new
 record reaches all 3,999 peers in about 4 seconds.
 
@@ -440,11 +461,16 @@ one message per tick. On each **250 ms** tick, queue at most **one referral
 message**. What the tick does depends on whether a pass is in progress.
 
 **No pass in progress.** Choose a recipient uniformly at random among the
-authenticated, writable outgoing connections whose referral budget covers the
-whole pass. Section 1 defines writable, and implementation section 1 defines the budget.
+authenticated, writable outgoing connections. [Section 1](#beacon-messages) defines writable.
 
 - If a connection qualifies, queue the first message of the pass to it.
 - If none qualifies, queue nothing and try again on the next tick.
+
+A sender may leave its most recent recipients out of the choice, so that no
+peer gets two passes close together. The number it leaves out is its own
+choice and must be smaller than the number of connections that qualify. The
+protocol does not require this, and a uniform choice among all of them is
+enough. The simulation in [section 6](#6-cold-discovery) chooses uniformly.
 
 **Pass in progress.** Check that the recipient's connection is writable.
 
@@ -466,17 +492,18 @@ is the validator at the hinted socket.
 
 1. **B sends A a hint.** B's referral message lists C's Beacon socket. A records
    B as the referrer.
-2. **A dials the socket.** A checks the return path, authenticates C as a
-   staked validator in the cluster, and sends its own ContactInfo first.
+2. **A dials the socket.** C checks A's return path, and the two
+   authenticate each other as roster identities of the cluster. A sends its
+   own ContactInfo first, with a return token.
 3. **C connects back.** After validating A's publication, C dials A's
-   advertised Beacon socket and sends its own ContactInfo.
+   advertised Beacon socket with the token and sends its own ContactInfo.
 
 A can forward the socket once the return connection authenticates the same node
 key and the live ContactInfo lists the Beacon socket A dialed.
 
-Hint dials pass the dial limits and the hint limits in implementation section 1. If a
+Hint dials pass the [dial limits](beacon-implementation.md#dials) and the [hint limits](beacon-implementation.md#referral-hints). If a
 referrer repeatedly sends unusable hints, the validator suppresses that
-referrer's hints as implementation section 3 describes. The penalty applies only to the
+referrer's hints as [implementation section 3](beacon-implementation.md#penalising-a-referrer) describes. The penalty applies only to the
 processing of hints from that referrer.
 
 <details>
@@ -512,11 +539,11 @@ adds `1 + n`. A complete referral message takes
 ### Traffic model
 
 In the 4,000-node mesh, validators advertise four IPv4 services on average.
-Each node sends its ContactInfo to its 3,999 peers every 120 seconds. A referral
+Each node sends its ContactInfo to its 3,999 peers every 300 seconds. A referral
 pass sends all 4,000 Beacon sockets in two messages on consecutive 250 ms
 ticks, so each node sends two complete passes per second. Each node also
-produces a new SnapshotHashes record every 40 seconds, as section 3 derives,
-and sends it to its 3,999 peers.
+sends a SnapshotHashes record to its 3,999 peers every 80 seconds, as
+[section 3](#sending-snapshothashes-records) derives.
 
 ### Sent traffic
 
@@ -525,15 +552,16 @@ and referral passes to one recipient at a time.
 
 | Message | Bytes per message | Messages sent per second | Bytes sent per second |
 | --- | ---: | ---: | ---: |
-| ContactInfo renewal, four IPv4 services, no token | 3 + 4 × 8 = 35 | 3,999 / 120 | 1,166.38 |
+| ContactInfo renewal, four IPv4 services, no token | 3 + 4 × 8 = 35 | 3,999 / 300 | 466.55 |
 | First referral message, 2,729 IPv4 sockets | 5 + 2,729 × 6 = 16,379 | 2 | 32,758 |
 | Second referral message, 1,271 IPv4 sockets | 5 + 1,271 × 6 = 7,631 | 2 | 15,262 |
-| Snapshot update, full and incremental snapshot | 1 + 40 + 1 + 40 = 82 | 3,999 / 40 | 8,197.95 |
-| **Total** | | | **57,384.33** |
+| Snapshot update, full and incremental snapshot | 1 + 40 + 1 + 40 = 82 | 3,999 / 80 | 4,098.98 |
+| **Total** | | | **52,585.53** |
 
 **Maximum per tick.** On the busiest tick, the sender transmits 250 direct messages and one
 maximum-size referral message. The largest direct message is a publication with
-32 IPv6 services and a 128-byte return token. A snapshot update takes at most 82 bytes.
+32 IPv6 services and a 128-byte return token. A snapshot update takes at most 82 bytes. First publications are sent outside
+the tick and are not included.
 
 | Message | Bytes per message | Messages per tick | Bytes sent per tick |
 | --- | ---: | ---: | ---: |
@@ -544,10 +572,10 @@ maximum-size referral message. The largest direct message is a publication with
 ### Received traffic
 
 Every validator sends the same traffic, so a validator receives what it
-sends, 57,384 bytes per second on average. One peer contributes
-57,384 / 3,999 = 14.35 bytes per second.
+sends, 52,586 bytes per second on average. One peer contributes
+52,586 / 3,999 = 13.15 bytes per second.
 
-The direct messages arrive at a steady 9,364 bytes per second. The referral
+The direct messages arrive at a steady 4,566 bytes per second. The referral
 passes arrive at random. Each peer sends two passes per second and picks this
 validator for one pass in 3,999, independently of the other peers. The number
 of passes that start at one validator in one second therefore follows a
@@ -565,13 +593,35 @@ online backups, including the newcomer. The other nodes already know one another
 Times are measured from the first seed dial, assuming a 100 ms round-trip time
 and zero local processing delay.
 
+The simulation assumes that every connection is set up with a QUIC handshake
+that yields a mutually authenticated channel. The handshake includes the key
+exchange, and each side proves its node key. The accepting side proves its
+key in its handshake flight. The dialer proves its key in the flight that
+follows, and its publication travels with that flight. The accepting side
+reads the publication only after it has verified the dialer's proof.
+
+| Dial | Exchange | Round trips |
+| --- | --- | ---: |
+| First dial, no token | Initial and Retry | 1 |
+| | Initial with the Retry token and key share, answered by the accepting side's key share, certificate, and proof | 1 |
+| | The dialer's certificate and proof, with its publication and a return token | 0.5 |
+| Return dial, with the return token | Initial with the return token and key share, answered by the accepting side's key share, certificate, and proof | 1 |
+| | The dialer's certificate and proof, with its publication | 0.5 |
+
+A first dial is therefore mutually authenticated and has delivered its
+publication after 2.5 round trips, and the return dial after 1.5. A pair of
+validators has verified each other after 4 round trips, 400 ms. Both addresses are validated before the large
+handshake flights are sent, so the post-quantum handshake needs no further
+round trip. The time to compute the key exchange and the proofs is not
+included.
+
 ### How a join proceeds
 
 A seed sends the newcomer no list when it connects. Referrals spread the
 newcomer's socket instead, and the newcomer learns most of the mesh by being
 dialed.
 
-1. **The seed verifies the newcomer.** The two exchange publications and
+1. **The seed verifies the newcomer.** The two exchange publications.
    The seed's referral passes then list the newcomer's socket.
 2. **Residents dial the newcomer.** Each pass goes to one random peer. A
    recipient that does not know the newcomer dials it as a hint dial and
@@ -587,16 +637,19 @@ dialed.
    the newcomer dials those it still lacks.
 
 The newcomer therefore sees a growing stream of incoming dials for about 7
-seconds and then learns the remaining sockets at once.
+seconds and then learns the remaining sockets at once. It dials them through
+the [hint dial window](beacon-implementation.md#referral-hints) of the referrer that sent the pass. The window starts
+at 16 dials and doubles with each round, so verifying the last peers takes
+about a second longer than learning their sockets.
 
 ### Simulated time to a complete Beacon peer list
 
 | Seeds contacted at startup | Time to discover all sockets (median) | Time to verify all ContactInfo records (median) | Time to verify all records (95th percentile) |
 | ---: | ---: | ---: | ---: |
-| 1 | 8.08 s | 8.58 s | 10.45 s |
-| 2 | 7.42 s | 7.92 s | 9.83 s |
-| 3 | 7.06 s | 7.56 s | 9.44 s |
-| 4 | 6.77 s | 7.27 s | 9.16 s |
+| 1 | 7.49 s | 8.70 s | 10.00 s |
+| 2 | 6.88 s | 8.08 s | 9.35 s |
+| 3 | 6.56 s | 7.75 s | 9.02 s |
+| 4 | 6.29 s | 7.49 s | 8.73 s |
 
 Each row covers 10,000 simulated joins. Run `cargo run --release --locked`
 from the repository root to reproduce the table with the default RNG seed of 42.
@@ -622,7 +675,10 @@ design accepts it.
   publishes a new Beacon socket draws one dial from each peer, and it can
   name an address it does not own. An honest validator that joins draws the
   same dials, so no receiver can tell the two apart before dialing. The
-  limits bound how often one identity can do this and cannot remove it.
+  limits bound how often one identity can do this and cannot remove it. No
+  limit is keyed by the destination, so colluding identities can point about
+  20 MB per second of dials at one address. The [limits chapter](beacon-limits.md#3-traffic-the-mesh-can-point-at-one-address) derives
+  the figure.
 - **The full mesh grows with the roster.** Connections, keepalives, and
   direct messages grow in proportion to the roster, and after a restart of
   the whole cluster every pair handshakes again. The design accepts this to
@@ -648,11 +704,11 @@ design accepts it.
   and no second seed. The reported share of roster stake with a live record
   is the operator's signal, and it is unreliable while the newcomer's roster
   is old. An attacker can also delay joins by flooding a seed with first
-  packets that carry no token, which fills the seed's pool for unknown
-  sources.
-- **The accepting side signs first.** TLS 1.3 makes the accepting side sign
-  before the dialer proves anything, so each admitted handshake costs a key
-  exchange and a signature. The handshake limits bound how often this
+  packets that carry no token, which fills the seed's [pool for unknown
+  sources](beacon-implementation.md#handshakes).
+- **The accepting side works first.** TLS 1.3 makes the accepting side do its
+  public-key work before the dialer proves anything, so each admitted
+  handshake costs a key exchange and, with a signature key, a signature. The [handshake limits](beacon-implementation.md#handshakes) bound how often this
   happens and cannot remove it.
 - **Anyone can learn which identity uses a socket.** The accepting side
   presents its certificate before the dialer authenticates, so any host that
@@ -661,8 +717,8 @@ design accepts it.
 
 ## 8. Open issues
 
-The issues below still need a decision, a rule, a value, or a check. They
-concern the protocol itself. The implementation chapter lists the open issues
+The issues below still need a decision or a rule. They
+concern the protocol itself. The [implementation chapter](beacon-implementation.md#4-open-issues) lists the open issues
 of the limits and of the QUIC implementation.
 
 ### Attacks without a defence
@@ -670,42 +726,42 @@ of the limits and of the QUIC implementation.
 - **Service sockets without a handshake are never verified.** An identity
   can point its turbine or repair socket at any address, and every validator
   then sends that service's datagrams there. Gossip has the same weakness
-  today. The bucket for changed records in implementation section 1 limits how often the
-  target can change and does not stop the redirection. Section 2 covers the
+  today. The bucket for changed records in the [limits chapter](beacon-limits.md#1-rate-limits) limits how often the
+  target can change and does not stop the redirection. [Section 2](#service-sockets-used-by-other-modules) covers the
   services that run over QUIC.
-- **Reflected dials can reach other services.** The socket checks refuse only
+- **Reflected dials can reach other services.** The [socket checks](beacon-implementation.md#dials) refuse only
   another identity's Beacon socket. A hint or a published socket can name
   another service of a validator. ALPN lets that service reject the handshake
   cheaply, but the attempt still uses any handshake budget that the service
   applies before TLS.
+- **The mesh can be pointed at one address.** No dial limit is keyed by the
+  destination. Colluding identities can name one address in their hints and
+  published sockets, and every validator then dials it. The address receives
+  at most about 20 MB per second, 164 Mbit/s, in 1,200-byte packets. The
+  [limits chapter](beacon-limits.md#3-traffic-the-mesh-can-point-at-one-address) derives the figure. A limit for each destination
+  prefix would lower it to about 5 MB per second. The design leaves it out,
+  because colluding peers could use such a limit to block honest dials into
+  a prefix, and because it slows a join into a prefix that holds many
+  validators.
 
-Neither attack is new, and neither is the cheapest of its kind.
+None of these attacks is new, and none is the cheapest of its kind.
 
-- **Gossip has both today.** Gossip verifies no advertised socket, so Beacon
-  adds no exposure here.
+- **Gossip has all three today.** Gossip verifies no advertised socket, and
+  every node sends packets to whatever gossip address a ContactInfo names.
+  Advertising one needs no stake. Beacon adds no exposure here, and it
+  requires a roster key where gossip requires none.
 - **The handshake budget has easier attacks.** Any host can spend a service's
   handshake budget by dialing it directly. Pointing the cluster at the
   service takes a roster key and gains little.
 - **Unauthenticated services are going away.** Quantumglow will require an
   authenticated transport for turbine and repair. No service will then send
   traffic to a socket without knowing who receives it, and the mismatch
-  reports in section 2 will cover every service.
+  reports in [section 2](#service-sockets-used-by-other-modules) will cover every service.
 
 ### Rules not yet written
 
-- **Response to a mismatch.** Section 2 sets only the minimum. No rule says
+- **Response to a mismatch.** [Section 2](#service-sockets-used-by-other-modules) sets only the minimum. No rule says
   whether a mismatch counts against the owner, or how many mismatches a
   record may collect before Beacon drops it.
 - **Several vote accounts for one identity.** No rule says which node key
   authenticates a node identity that has more than one vote account.
-
-### Not yet verified
-
-- **Simulator.** The cold-join times in section 6 ignore the prefix limit, the
-  hint dial window, and the sender's budget copy, which makes them too short.
-  They also charge a Retry round trip on every return dial, which return
-  tokens remove.
-- **Roster near an epoch boundary.** The cap of 8,000 identities assumes that
-  stake tracking never admits more than two epochs at once. Agave's vote
-  network does so on mainnet. It has not been checked for clusters with very
-  short epochs.

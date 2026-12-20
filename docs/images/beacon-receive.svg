@@ -49,5 +49,5 @@
   <rect x="480" y="432" width="220" height="50" rx="7" fill="#f1f5f9" stroke="#64748b"/>
   <text x="590" y="463" class="box">Close the old connection</text>
 
-  <text x="360" y="510" class="detail">Every dial passes the dial limits in section 6.</text>
+  <text x="360" y="510" class="detail">Every dial passes the dial limits.</text>
 </svg>

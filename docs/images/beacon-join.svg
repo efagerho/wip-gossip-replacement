@@ -28,7 +28,7 @@
   <text x="360" y="215" class="name">Connection opened by B</text>
   <text x="360" y="243" class="label">B dials A’s advertised Beacon address with A’s return token</text>
   <path class="b" d="M616 252 H107 M116 247 L107 252 L116 257"/>
-  <text x="360" y="280" class="label">On its send tick, B sends its ContactInfo to A</text>
+  <text x="360" y="280" class="label">B sends its ContactInfo to A</text>
   <path class="b" d="M616 289 H107 M116 284 L107 289 L116 294"/>
   <text x="360" y="332" class="detail">Both connections stay open.</text>
 </svg>
