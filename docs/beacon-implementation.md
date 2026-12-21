@@ -56,6 +56,11 @@ reply, and the count starts again for the Initial packets that carry the
 Retry token. Any other reply continues the handshake. The handshake deadline
 covers the whole dial.
 
+**Cost of a hint dial.** Send the first flight of a hint dial once and do not
+retransmit it. If no packet has arrived within the wait for a first reply,
+abandon the dial. Set the stack's first retransmission later than that wait.
+Once the destination has replied, the limit for any dial applies.
+
 **One dial per identity.** Keep at most one dial in flight for each identity.
 If the identity publishes another socket during the dial, remember only the
 newest one and dial it after the current dial ends.
@@ -77,12 +82,10 @@ outgoing connection and treat the dial as failed.
 ### Referral hints
 
 **Filter before queueing.** Drop a hint whose socket is the validator's own, is
-already verified, has a dial in flight, or failed recently. When `M` is zero,
-drop every hint.
+already verified, or has a dial in flight. When `M` is zero, drop every hint.
 
-**Retries.** Remember a failed socket and drop hints for it until its retry
-time. The period is fixed and does not grow with further failures. When the
-record of failed sockets is full, forget the oldest first.
+**One dial per hint.** Dial a hinted socket once. Keep no memory of a dial
+that failed, and dial the socket again only when a later referral lists it.
 
 **Queued candidates.** Bound the candidates queued for each referrer and in
 total. When the total is reached, evict from the referrer that holds the
@@ -309,7 +312,8 @@ patch.
   the validator's own key, close it.
 - **A hint dial can reach an identity that is already connected.** Close the
   new connection and keep the existing connection and record. Remember the
-  socket as failed, so that it is not dialed again before its retry time.
+  socket and drop hints for it for the period in the [limits chapter](beacon-limits.md#1-rate-limits). When
+  that record is full, forget the oldest first.
 
 ### Decoding messages
 
@@ -382,4 +386,8 @@ of the protocol.
   handshakes, return tokens, or any rule in [sections 2](#2-quic-implementation) and [3](#3-implementation-traps).
 - **QUIC stack.** No implementation has been checked against the requirements
   in [section 2](#2-quic-implementation). Creating a token for a given address and attaching one to a
-  dial are new requirements on the stack.
+  dial are new requirements on the stack. Quinn lets a dial set its initial
+  round-trip estimate, which moves the first retransmission, but the limits
+  on Initial packets have not been tested against it.
+- **Packet loss.** The simulator has none. The effect of one flight for a
+  hint dial on a join under loss is not measured.

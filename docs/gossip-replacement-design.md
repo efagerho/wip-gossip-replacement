@@ -491,6 +491,10 @@ is the validator at the hinted socket.
 A can forward the socket once the return connection authenticates the same node
 key and the live ContactInfo lists the Beacon socket A dialed.
 
+A dials a hinted socket once and does not retransmit its first packets. If
+the dial fails, A keeps no record of it and dials the socket again only when
+a later referral lists it.
+
 Hint dials pass the [dial limits](beacon-implementation.md#dials) and the [hint limits](beacon-implementation.md#referral-hints). A validator
 keeps no record of how a referrer's hints fared and applies no penalty.
 
@@ -651,7 +655,7 @@ Each entry states a deliberate cost and what the design gets for it.
   keys multiplies each bound by the number of keys, and SIMD-0357 sets the
   price of a key.
 - **The mesh dials wherever a participant points.** Colluding identities can
-  point about [19 MB per second](beacon-limits.md#3-traffic-the-mesh-can-point-at-one-address) of dials at an address they do not own,
+  point about [10 MB per second](beacon-limits.md#3-traffic-the-mesh-can-point-at-one-address) of dials at an address they do not own,
   because a receiver cannot tell such a socket from an honest one before
   dialing.
 - **The full mesh grows with the roster.** Connections, keepalives, and
@@ -698,10 +702,10 @@ of the limits and of the QUIC implementation.
   applies before TLS.
 - **The mesh can be pointed at one address.** No dial limit is keyed by the
   destination. Colluding identities can name one address in their hints and
-  published sockets, and every validator then dials it. The address receives
-  at most about 19 MB per second, 154 Mbit/s, as the [limits chapter](beacon-limits.md#3-traffic-the-mesh-can-point-at-one-address) derives.
-  A limit for each destination prefix would lower it to about 5 MB per
-  second. The design leaves it out, because colluding peers could use it to
+  published sockets, and every validator then dials it. Hints send the
+  address at most 9.6 MB per second, 77 Mbit/s, and each colluding identity
+  adds 64 KB per second through its published socket, as the [limits chapter](beacon-limits.md#3-traffic-the-mesh-can-point-at-one-address) derives.
+  A limit for each destination prefix would lower this. The design leaves it out, because colluding peers could use it to
   block honest dials into a prefix and it slows a join into a dense prefix.
 
 None of these attacks is new, and none is the cheapest of its kind.

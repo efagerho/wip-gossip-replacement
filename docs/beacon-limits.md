@@ -116,7 +116,7 @@ validated, before the peer is authenticated.
 
 - **Hint dials.** A dial takes a token when it starts and returns it when it
   authenticates a roster key, so only failed dials use up the bucket.
-  - *Refill rate.* One failed dial per second caps a validator at 4,800 bytes
+  - *Refill rate.* One failed dial per second caps a validator at 2,400 bytes
     per second.
   - *Capacity.* 64 is the most hint dials in flight. The [simulated join](gossip-replacement-design.md#6-cold-discovery)
     then verifies every record in a median of 9.40 s. It takes 8.56 s with a
@@ -134,14 +134,15 @@ messages per second.
 | Age of a Retry token it accepts | At most 10 s | Chosen | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 | Age of a return token it accepts | At most 1 hour, accepted once | Chosen | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
 | Rotation of the token keys | Every hour, and the previous key stays valid | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
-| Retry of a failed hinted socket | After 5 minutes | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
+| Next dial of a hinted socket that an already connected identity answered | After 5 minutes | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 
 - **Token ages.** A Retry token must outlive one round trip. One hour for a
   return token covers the early redials after both connections are lost.
 - **Rotation of the token keys.** With one previous key still valid, the
   interval cannot be shorter than the 1-hour lifetime of a return token.
-- **Retry of a failed hinted socket.** One dead socket costs at most one
-  token per 5 minutes, however many referrers list it.
+- **Hinted socket that a connected identity answered.** Such a dial returns
+  its token, so only this period bounds how often it is repeated. A hinted
+  socket that does not answer is not remembered.
 
 ### The validator's own pace
 
@@ -151,6 +152,8 @@ validator dials and sends referrals.
 | Limit | Value | Status | Section |
 | --- | --- | --- | --- |
 | Initial packets for one dial | 4 before the destination replies, and 4 more after a Retry | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
+| Initial packets for one hint dial | 2 before the destination replies, and 4 more after a Retry | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
+| Wait for the first reply to a hint dial | 1 s | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Ticks a referral pass waits for its recipient | 4 | Chosen | [Protocol 4](gossip-replacement-design.md#4-referral) |
 | Redial of a verified socket | 1 s apart, doubling to 5 minutes, then to 1 hour after the lease expires | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Reset of the redial backoff | After a connection has stayed up for 5 minutes | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
@@ -159,6 +162,12 @@ validator dials and sends referrals.
   a retransmission of each. An unanswered address receives at most
   4 × 1,200 = 4,800 bytes. A Retry makes the dialer send its first flight
   again, so the count starts again.
+- **Initial packets for a hint dial.** The first flight is sent once, with no
+  retransmission, so an unanswered address receives 2 × 1,200 = 2,400 bytes.
+- **Wait for the first reply.** One second covers a round trip of any honest
+  path and is when a QUIC stack would first retransmit. A referral lists the
+  socket again within about half a second in a settled mesh, and that
+  referral is the retry.
 - **Ticks a pass waits.** A 16 KiB message needs two round trips on a fresh
   connection before the recipient can take the next one. 4 ticks are one
   second, which allows that at a round trip of 400 ms, or one retransmission
@@ -202,7 +211,7 @@ validator dials and sends referrals.
 | Sources with handshake limiter state | 65,536 unknown sources, and one known source for each roster identity | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Used return tokens remembered | 65,536 | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 | Queued candidates | `2 × M` | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
-| Failed sockets remembered | 512 | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
+| Hinted sockets remembered after a connected identity answered | 512 | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 
 - **Pending connection attempts.** Open. An attempt beyond the handshakes in
   flight cannot be served.
@@ -213,31 +222,33 @@ validator dials and sends referrals.
 - **Used return tokens.** A used token is remembered for at most its 1-hour
   lifetime. 65,536 entries allow 8 uses an hour for each of 8,000 identities.
 - **Queued candidates.** `M` useful hints and as many again that fail.
-- **Failed sockets remembered.** At one failed dial per second, 300 sockets
-  fail within a 5-minute retry period, and a full bucket adds 64.
+- **Hinted sockets remembered.** The cap bounds memory.
 
 ## 3. Traffic the mesh can point at one address
 
 No limit is keyed by the destination of a dial. The table gives the most that
-one address receives when peers aim every validator's dials at it. A dial
-that gets no answer sends 4,800 bytes, and 3,999 validators dial.
+one address receives when peers aim every validator's dials at it. A hint
+dial that gets no answer sends 2,400 bytes, any other dial sends 4,800, and
+3,999 validators dial.
 
 | Source of the dials | From one validator | From the whole mesh | Limit that bounds it |
 | --- | ---: | ---: | --- |
-| Hints, from all referrers together | 4,800 bytes per second | 19,195,200 bytes per second | Bucket for hint dials, refill |
-| Hints, first burst | 64 × 4,800 = 307,200 bytes | 1.2 GB | Bucket for hint dials, capacity |
+| Hints, from all referrers together | 2,400 bytes per second | 9,597,600 bytes per second | Bucket for hint dials, refill |
+| Hints, first burst | 64 × 2,400 = 153,600 bytes | 614 MB | Bucket for hint dials, capacity |
 | Published sockets, for each attacking identity | 4,800 / 300 = 16 bytes per second | 63,984 bytes per second | Bucket for new Beacon sockets, refill |
 | Published sockets, first burst of each attacking identity | 4 × 4,800 = 19,200 bytes | 76.8 MB | Bucket for new Beacon sockets, capacity |
 | Redials of a socket that its validator has left | 4,800 / 2,700 = 1.8 bytes per second | 7,109 bytes per second | Redial schedule |
 
-- **Hints set the ceiling.** 19.2 MB per second is 154 Mbit/s, or about
-  16,000 packets per second, however many identities collude.
+- **Hints have a fixed ceiling.** 9.6 MB per second is 77 Mbit/s, or about
+  8,000 packets per second, however many identities collude.
 - **The hint burst recurs slowly.** A bucket that has been emptied takes 64
   seconds to fill again, so the average stays at the ceiling.
-- **Published sockets add little.** 40 identities, 1% of the roster, add 2.6
-  MB per second, for about 22 MB per second in all.
-- **A target that answers QUIC doubles the cost.** After a Retry, each dial
-  sends 4 more Initial packets, 9,600 bytes in all.
+- **Published sockets have no ceiling.** Each attacking identity adds 64 KB
+  per second, and no limit across the validator bounds the sum. 150
+  identities add as much as the hints.
+- **A target that answers QUIC raises the cost.** After a Retry, each dial
+  sends 4 more Initial packets: 7,200 bytes in all for a hint dial and 9,600
+  for any other.
 
 ## 4. Trade-offs and known issues
 
@@ -255,6 +266,10 @@ have.
   connection per 5 minutes once its four tokens are spent.
 - **Changed ContactInfo records.** Four changes in a row are applied. Peers
   hold the fifth for up to 5 minutes and keep the record before it.
+- **One flight for a hint dial.** One lost packet fails a hint dial, and the
+  dial keeps its token. The socket is dialed again when a referral next
+  lists it. Under heavy loss a join uses up the bucket and continues at the
+  refill rate.
 - **Ticks a pass waits.** A recipient that cannot take a 16 KiB message
   within one second loses the rest of that pass.
 
@@ -262,10 +277,11 @@ have.
 
 - **Limits are keyed by identity.** An attacker with several roster keys gets
   every per-peer limit once for each key.
-- **No limit by destination.** Colluding identities can point about 19 MB per
-  second of dials at one address, as [section 3](#3-traffic-the-mesh-can-point-at-one-address) derives. The capacity of 4
-  for new Beacon sockets adds a first burst of 76.8 MB for each identity,
-  and the capacity of 64 for hint dials adds one of 1.2 GB.
+- **No limit by destination.** Hints can point 9.6 MB per second of dials at
+  one address, and each colluding identity adds 64 KB per second through its
+  published socket, as [section 3](#3-traffic-the-mesh-can-point-at-one-address) derives. The capacity of 4 for new
+  Beacon sockets adds a first burst of 76.8 MB for each identity, and the
+  capacity of 64 for hint dials adds one of 614 MB.
 - **Bucket for hint dials.** Referrers whose hints fail can keep the bucket
   empty. Hint dialing then runs at one dial per second, and the
   [choice of referrer](beacon-implementation.md#referral-hints) gives an honest referrer the next token. Redials
