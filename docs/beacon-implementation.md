@@ -44,31 +44,39 @@ connection.
 One dial scheduler handles dials to published sockets, hint dials, and
 redials, and applies every limit below.
 
+**A peer's Beacon socket.** Form it from the source IP address of the peer's
+incoming connection and the Beacon port in its record. Dial peers from the
+IP address of the validator's own Beacon socket. An IPv6 socket bound to the
+wildcard address can send from a temporary address, so bind to the Beacon
+address.
+
 **Socket checks.** Do not dial a socket that has port 0 or an address that is
 unspecified, loopback, private, link-local, multicast, broadcast, or
 IPv4-mapped IPv6. Refuse no port other than 0. A test cluster can relax the
 address checks by configuration. Do not dial a published socket that is
 already the verified socket of another identity.
 
-**Cost of one dial.** Send no more Initial packets than the limit for one
-dial before the destination replies, each padded to 1,200 bytes. A Retry is a
-reply, and the count starts again for the Initial packets that carry the
-Retry token. Any other reply continues the handshake. The handshake deadline
-covers the whole dial.
+**Cost of one dial.** Until the destination replies, send at most the
+allowed number of Initial packets, each padded to 1,200 bytes. If the
+destination replies with a Retry, send the Initial packets again with the
+Retry token, up to the same number. After any other reply, continue the
+handshake as usual. The handshake deadline covers the whole dial.
 
-**Cost of a hint dial.** Send the first flight of a hint dial once and do not
-retransmit it. If no packet has arrived within the wait for a first reply,
-abandon the dial. Set the stack's first retransmission later than that wait.
-Once the destination has replied, the limit for any dial applies.
+**Cost of a hint dial.** A hint dial is stricter until the destination
+replies. Send its first two Initial packets once and never retransmit them.
+If no packet has come back when the wait for a first reply ends, give up the
+dial. Configure the QUIC stack so that it would not retransmit before then.
+After a reply, the rules for any dial apply.
 
 **One dial per identity.** Keep at most one dial in flight for each identity.
 If the identity publishes another socket during the dial, remember only the
 newest one and dial it after the current dial ends.
 
-**Socket changes per identity.** Charge dials to an identity's published
-socket to its bucket for new Beacon sockets. The first dial to an identity
-spends a token, and so does a dial that fails. While the bucket is empty,
-keep the newest published socket and dial it when a token arrives.
+**Socket changes per identity.** Each identity has a bucket for new Beacon
+sockets. Take a token from it for every dial to a new socket of the
+identity, including the first dial to the identity. A dial that fails does
+not get its token back. While the bucket is empty, keep only the newest
+published socket and dial it when a token arrives.
 
 **Redials.** A redial of an already verified socket spends no token. Back off
 between redials on the redial schedule. Shorten each delay by a random share
@@ -101,11 +109,23 @@ dials.
   connected, or the validator's own.
 - A dial that authenticates no roster key keeps its token.
 
+The refill rate depends on stake.
+
+- Add up the stake of every roster identity that the validator has no
+  verified connection to, and divide by the total roster stake. Call the
+  result the missing share. A backup has no stake of its own and adds
+  nothing.
+- Refill at the full rate multiplied by the missing share.
+- Never refill slower than the lowest rate.
+- Work out the missing share again when a connection is verified or lost,
+  and when the roster changes.
+
 Redials and dials to published sockets take no token.
 
-**Choice of referrer.** Give each token to the referrer with the fewest hint
-dials in flight, among those with a queued candidate. Among equals, choose
-the one that was given a token least recently.
+**Choice of referrer.** When a token is available, several referrers may
+have a hint waiting. Dial the hint of the referrer that has the fewest hint
+dials in flight. If several have equally few, pick the one that has waited
+longest since its last dial.
 
 **No penalties.** Keep no record of how a referrer's hints fared. A failed
 hint dial costs the validator a token and its referrer nothing.
@@ -116,11 +136,11 @@ Apply the steps below to each Initial packet in this order, and drop the
 packet without a reply at the first step that fails.
 
 1. **Validate the source.** Require a valid Retry token or return token.
-2. **Classify the source.** A source is **known** if its address matches the
-   Beacon socket in a live ContactInfo record or a last verified socket. A
-   dial that presents a valid return token also counts as known, whatever its
-   address. The token makes that one dial known and not its address. Every
-   other source is **unknown**.
+2. **Classify the source.** A source is **known** in two cases. Its address
+   is the Beacon address of a peer, from a live ContactInfo record or a last
+   verified socket. Or the dial carries a valid return token, which makes
+   that one dial known whatever its address. Every other source is
+   **unknown**.
 3. **Limit each source.** Count IPv4 sources by address and IPv6 sources by
    /64.
 4. **Limit the pools.** Unknown sources share a small pool. Known sources use
@@ -382,7 +402,7 @@ of the protocol.
 
 - **Executable checks.** The example covers publication pacing, lease
   renewal, referral batching, and the read budgets. It still sends a first
-  publication on the send tick. It does not model dials, hints, redials,
+  publication on the send tick, and its records carry a full Beacon socket. It does not model dials, hints, redials,
   handshakes, return tokens, or any rule in [sections 2](#2-quic-implementation) and [3](#3-implementation-traps).
 - **QUIC stack.** No implementation has been checked against the requirements
   in [section 2](#2-quic-implementation). Creating a token for a given address and attaching one to a

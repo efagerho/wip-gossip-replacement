@@ -15,6 +15,10 @@
 //! With `attack` set, a referrer that lists only dead sockets has emptied every
 //! validator's bucket and always has another hint queued. Its dials keep their
 //! tokens. A resident then waits for its next token before it dials the newcomer.
+//!
+//! A bucket refills in proportion to the share of stake its validator has not
+//! verified, and never slower than the settled rate. Every resident holds equal
+//! stake and the newcomer holds none, so a resident refills at the settled rate.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, VecDeque};
@@ -29,8 +33,10 @@ pub struct Network {
     pub verification_ms: u32,
     // Capacity of the newcomer's bucket for hint dials.
     pub hint_burst: usize,
-    // Time for the bucket to gain one token.
+    // Time for the bucket to gain one token while its validator has verified no stake.
     pub hint_refill_ms: u32,
+    // Longest time for a bucket to gain one token.
+    pub settled_refill_ms: u32,
     // A referrer of dead sockets keeps every validator's bucket empty.
     pub attack: bool,
 }
@@ -62,7 +68,7 @@ enum Event {
     FinishPass { recipient: usize },
     // A hint dial by the newcomer has authenticated its peer. The node is the referrer.
     DialDone,
-    // A hint dial by the newcomer to a dead socket has reached the handshake deadline.
+    // A hint dial by the newcomer to a dead socket has been abandoned.
     DeadDialExpired,
     // The newcomer's bucket gains a token.
     Refill,
@@ -70,7 +76,8 @@ enum Event {
 
 // The referrer of dead sockets. It sorts after every resident.
 const ATTACKER: usize = usize::MAX;
-const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
+// A hint dial is abandoned when no reply has arrived after this wait.
+const FIRST_REPLY_WAIT: Duration = Duration::from_secs(1);
 
 fn choose_recipient(sender: usize, node_count: usize, rng: &mut Mt64) -> usize {
     let index = uniform_below(rng, (node_count - 1) as u64) as usize;
@@ -102,6 +109,10 @@ struct Checks {
     remaining: usize,
     socket_known: Vec<Duration>,
     last_verified: Duration,
+    // When each started check completes.
+    pending: BinaryHeap<Reverse<Duration>>,
+    // Peers whose check has not completed.
+    missing: usize,
 }
 
 impl Checks {
@@ -111,6 +122,16 @@ impl Checks {
         self.remaining -= 1;
         self.socket_known[peer] = self.socket_known[peer].min(socket_known);
         self.last_verified = self.last_verified.max(verified);
+        self.pending.push(Reverse(verified));
+    }
+
+    // The number of peers whose check has not completed by `now`.
+    fn missing_at(&mut self, now: Duration) -> usize {
+        while self.pending.peek().is_some_and(|done| done.0 <= now) {
+            self.pending.pop();
+            self.missing -= 1;
+        }
+        self.missing
     }
 
     fn all_sockets(&self) -> Duration {
@@ -164,10 +185,13 @@ impl Network {
             remaining: residents,
             socket_known: vec![Duration::MAX; residents],
             last_verified: Duration::ZERO,
+            pending: BinaryHeap::new(),
+            missing: residents,
         };
         let mut referrers: BTreeMap<usize, Referrer> = BTreeMap::new();
         let refill_ns = u64::from(self.hint_refill_ms) * 1_000_000;
-        let refill = Duration::from_nanos(refill_ns);
+        let settled_ns =
+            u64::from(self.settled_refill_ms).max(u64::from(self.hint_refill_ms)) * 1_000_000;
         let mut tokens = if self.attack { 0 } else { self.hint_burst };
         let mut dials_started = 0u64;
         if self.attack {
@@ -235,7 +259,13 @@ impl Network {
                 }
                 Event::Refill => {
                     tokens = (tokens + 1).min(self.hint_burst);
-                    events.push(Reverse((now + refill, node, Event::Refill)));
+                    // The newcomer's refill slows as it verifies more of the stake.
+                    let missing = checks.missing_at(now) as u64;
+                    let wait_ns = (refill_ns * residents as u64)
+                        .checked_div(missing)
+                        .map_or(settled_ns, |wait| wait.min(settled_ns));
+                    let next = now + Duration::from_nanos(wait_ns);
+                    events.push(Reverse((next, node, Event::Refill)));
                 }
                 Event::StartPass | Event::FinishPass { .. } => {
                     let (recipient, first) = match event {
@@ -274,9 +304,10 @@ impl Network {
                         // dial. The resident dials the newcomer, which then needs no hint
                         // dial of its own for this peer.
                         // Under attack the resident's bucket is empty, and its dial
-                        // waits for the next token.
+                        // waits for the next token. The resident lacks no stake, so
+                        // its bucket refills at the settled rate.
                         let wait = if self.attack {
-                            Duration::from_nanos(uniform_below(rng, refill_ns.max(1)))
+                            Duration::from_nanos(uniform_below(rng, settled_ns))
                         } else {
                             Duration::ZERO
                         };
@@ -303,7 +334,7 @@ impl Network {
                     dials_started += 1;
                     referrer.in_flight += 1;
                     referrer.last_served = dials_started;
-                    let expired = now + HANDSHAKE_DEADLINE;
+                    let expired = now + FIRST_REPLY_WAIT;
                     events.push(Reverse((expired, id, Event::DeadDialExpired)));
                     continue;
                 }
@@ -368,6 +399,7 @@ mod tests {
             verification_ms: 0,
             hint_burst: 256,
             hint_refill_ms: 1_000,
+            settled_refill_ms: 60_000,
             attack: false,
         };
         let join = network.cold_join(3, &mut Mt64::new(1));
@@ -384,6 +416,7 @@ mod tests {
             verification_ms: 500,
             hint_burst: 256,
             hint_refill_ms: 1_000,
+            settled_refill_ms: 60_000,
             attack: false,
         };
         // The seed's first referral goes directly to the newcomer.
@@ -422,6 +455,7 @@ mod tests {
             verification_ms: 500,
             hint_burst: 256,
             hint_refill_ms: 1_000,
+            settled_refill_ms: 60_000,
             attack: false,
         };
         // With three sockets per message, this seed chooses the newcomer for
@@ -444,6 +478,7 @@ mod tests {
             verification_ms: 500,
             hint_burst: 256,
             hint_refill_ms: 1_000,
+            settled_refill_ms: 60_000,
             attack: false,
         };
         // The newcomer sorts last. The first three entries cover every resident.
@@ -462,6 +497,7 @@ mod tests {
             verification_ms: 500,
             hint_burst: 256,
             hint_refill_ms: 1_000,
+            settled_refill_ms: 60_000,
             attack: false,
         };
         // The seed's first pass goes to the other resident. Only its tail
@@ -481,6 +517,7 @@ mod tests {
             verification_ms: 0,
             hint_burst: 256,
             hint_refill_ms: 1_000,
+            settled_refill_ms: 60_000,
             attack: false,
         };
         // The seed refers the newcomer to the other resident, then sends the
@@ -501,6 +538,7 @@ mod tests {
             verification_ms: 0,
             hint_burst: 256,
             hint_refill_ms: 1_000,
+            settled_refill_ms: 60_000,
             attack: false,
         };
         // The seed refers the newcomer to the only remaining resident.
@@ -522,6 +560,7 @@ mod tests {
             verification_ms: 0,
             hint_burst: usize::MAX,
             hint_refill_ms: 1_000,
+            settled_refill_ms: 60_000,
             attack: false,
         };
         let narrow = Network {
@@ -549,14 +588,19 @@ mod tests {
             verification_ms: 0,
             hint_burst: 256,
             hint_refill_ms: 1_000,
+            settled_refill_ms: 60_000,
             attack: false,
         };
         let fast = Network {
             attack: true,
             ..calm
         };
+        let fast = Network {
+            settled_refill_ms: 1_000,
+            ..fast
+        };
         let slow = Network {
-            hint_refill_ms: 8_000,
+            settled_refill_ms: 8_000,
             ..fast
         };
         let total = |network: &Network| -> Duration {
@@ -577,6 +621,7 @@ mod tests {
             verification_ms: 0,
             hint_burst: 256,
             hint_refill_ms: 1_000,
+            settled_refill_ms: 60_000,
             attack: false,
         };
         let mut rng = Mt64::new(42);

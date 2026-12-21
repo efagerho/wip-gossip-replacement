@@ -27,9 +27,10 @@ sections give the details, the [limits chapter](beacon-limits.md) gives the limi
 1. **Joining.** A newcomer dials the Beacon socket of one or more participants, 
    its seeds. The peers authenticate each other as roster identities.
 2. **Publication.** The dialer sends its ContactInfo as the first message. The
-   record tells the peer where the dialer's services are, including its
-   Beacon socket. The publication also carries a return token.
-3. **Dial back.** The peer dials the dialer's Beacon socket and presents the
+   record tells the peer where the dialer's services are and which port its
+   Beacon socket uses. The publication also carries a return token.
+3. **Dial back.** The peer dials that port at the address the connection
+   came from and presents the
    token, which proves its address at once. It then
    sends its own ContactInfo. Each pair of validators ends up with two
    connections, one for each direction.
@@ -179,7 +180,7 @@ passes this check. Each validator uses its local monotonic clock.
 | ContactInfo lease | 15 min after the last valid publication from the owner | Remove the entry from lookup and referrals, close the owner's incoming connection, and keep its last verified socket for slow redials. Only a valid publication from the owner resets the timer. A later referral hint for the socket can also trigger a new dial. |
 
 If a verified path goes down, stop advertising its socket and keep the peer's
-live ContactInfo for redialing. If a peer publishes a new Beacon socket, keep the
+live ContactInfo for redialing. If a peer's Beacon socket changes, keep the
 working connection while verifying the new socket against the owner's identity.
 Advertise the new socket once verification succeeds.
 
@@ -272,16 +273,24 @@ record on the owner's current incoming connection replaces the stored one and
 resets the lease. When the owner dials again, close its old incoming connection
 and keep the stored record until the first record arrives on the new connection.
 
-**Dialing the publisher.** Compare the record's Beacon socket with the socket
+**The publisher's Beacon socket.** A record carries a Beacon port and no
+Beacon address. The owner's Beacon socket is the source IP address of the
+connection that delivered the record, with that port. The transport has
+already checked that the owner receives packets at that address, so a
+validator can only be dialed at an address it holds. A validator must
+therefore dial its peers from the IP address of its Beacon socket.
+
+**Dialing the publisher.** Compare that socket with the socket
 the validator has verified, or is verifying, for that owner.
 
 - **Same socket.** Do nothing.
-- **No socket yet.** Request a dial to the advertised socket and present the
+- **No socket yet.** Request a dial to the socket and present the
   owner's return token, if the validator holds one.
 - **Different socket.** Request a dial to the new socket and keep the old
   connection. Close the old connection once the new socket verifies. If the
   dial fails, keep the old connection. Referrals stop advertising the old socket
-  at once, because the owner's record no longer lists it.
+  at once, because it is no longer the owner's socket. The socket differs
+  when the owner publishes a new port, or dials again from a new address.
 
 Every dial request passes the [dial limits](beacon-implementation.md#dials). A record that differs
 from the stored one also passes the bucket for changed records in the
@@ -296,8 +305,9 @@ and the vote network, keep no copy of the records and ask Beacon for a peer's
 service socket each time they need it. Beacon hands out an owner's service
 sockets only while it holds a verified Beacon socket for that owner.
 
-Beacon dials and verifies only the Beacon socket, so a record can name a
-service socket that its owner does not control. A module that connects to a
+Beacon dials and verifies only the Beacon socket. The other services carry a
+full socket, so a record can name a service socket that its owner does not
+control. A module that connects to a
 service socket authenticates the same node key that Beacon does, requires the
 key of the record's owner, and reports the result to Beacon.
 
@@ -334,15 +344,17 @@ them. Their sockets stay unverified.
 ```rust,ignore
 #[derive(SchemaWrite, SchemaRead)]
 struct ContactInfo {
+    beacon_port: u16,
     #[wincode(with = "containers::Vec<_, UseIntLen<u8>>")]
     services: Vec<Service>,
 }
 ```
 
-List 1–32 services in strictly increasing ID order, starting with Beacon
-(ID 0). Other service IDs remain unspecified. Close the connection on a
-record that breaks any of these rules: a count outside 1–32, a first service
-other than Beacon, or IDs that repeat or are out of order.
+`beacon_port` is the UDP port of the owner's Beacon socket. List 0–32 other
+services in strictly increasing ID order. The service IDs remain
+unspecified, and ID 0 is not used. Close the connection on a record that
+breaks any of these rules: a Beacon port of 0, more than 32 services, a
+service with ID 0, or IDs that repeat or are out of order.
 
 ```rust,ignore
 #[derive(SchemaWrite, SchemaRead)]
@@ -486,10 +498,11 @@ is the validator at the hinted socket.
    authenticate each other as roster identities of the cluster. A sends its
    own ContactInfo first, with a return token.
 3. **C connects back.** After validating A's publication, C dials A's
-   advertised Beacon socket with the token and sends its own ContactInfo.
+   Beacon socket with the token and sends its own ContactInfo.
 
 A can forward the socket once the return connection authenticates the same node
-key and the live ContactInfo lists the Beacon socket A dialed.
+key, arrives from the address A dialed, and carries a live ContactInfo with
+the port A dialed.
 
 A dials a hinted socket once and does not retransmit its first packets. If
 the dial fails, A keeps no record of it and dials the socket again only when
@@ -515,22 +528,24 @@ Each size includes the one-byte tag.
 
 | Message | Address family | Maximum contents | Payload bytes | Complete message bytes |
 | --- | --- | ---: | ---: | ---: |
-| Publication, no return token | IPv4 only | 32 services | 258 | 259 |
-| Publication, no return token | IPv6 only | 32 services | 642 | 643 |
-| Publication, 128-byte return token | IPv6 only | 32 services | 771 | 772 |
+| Publication, no return token | IPv4 only | 32 services | 260 | 261 |
+| Publication, no return token | IPv6 only | 32 services | 644 | 645 |
+| Publication, 128-byte return token | IPv6 only | 32 services | 773 | 774 |
 | Referral | IPv4 only | 2,729 sockets | 16,378 | 16,379 |
 | Referral | IPv6 only | 909 sockets | 16,366 | 16,367 |
 | Snapshot update (SnapshotHashes) | n/a | Full snapshot only | 41 | 42 |
 | Snapshot update (SnapshotHashes) | n/a | Full and incremental snapshot | 81 | 82 |
 
-For `v4` IPv4 entries and `v6` IPv6 entries, a complete publication takes
-`3 + 8 × v4 + 20 × v6` bytes without a return token. A token of `n` bytes
+For `v4` IPv4 services and `v6` IPv6 services, a complete publication takes
+`5 + 8 × v4 + 20 × v6` bytes without a return token. The 5 bytes are the tag,
+the Beacon port, the service count, and the token marker. A token of `n` bytes
 adds `1 + n`. A complete referral message takes
 `5 + 6 × v4 + 18 × v6` bytes.
 
 ### Traffic model
 
-In the 4,000-node mesh, validators advertise four IPv4 services on average.
+In the 4,000-node mesh, validators advertise four IPv4 services on average,
+besides the Beacon port.
 Each node sends its ContactInfo to its 3,999 peers every 300 seconds. A referral
 pass sends all 4,000 Beacon sockets in two messages on consecutive 250 ms
 ticks, so each node sends two complete passes per second. Each node also
@@ -544,11 +559,11 @@ and referral passes to one recipient at a time.
 
 | Message | Bytes per message | Messages sent per second | Bytes sent per second |
 | --- | ---: | ---: | ---: |
-| ContactInfo renewal, four IPv4 services, no token | 3 + 4 × 8 = 35 | 3,999 / 300 | 466.55 |
+| ContactInfo renewal, four IPv4 services, no token | 5 + 4 × 8 = 37 | 3,999 / 300 | 493.21 |
 | First referral message, 2,729 IPv4 sockets | 5 + 2,729 × 6 = 16,379 | 2 | 32,758 |
 | Second referral message, 1,271 IPv4 sockets | 5 + 1,271 × 6 = 7,631 | 2 | 15,262 |
 | Snapshot update, full and incremental snapshot | 1 + 40 + 1 + 40 = 82 | 3,999 / 80 | 4,098.98 |
-| **Total** | | | **52,585.53** |
+| **Total** | | | **52,612.19** |
 
 **Maximum per tick.** On the busiest tick, the sender transmits 250 direct messages and one
 maximum-size referral message. The largest direct message is a publication with
@@ -557,17 +572,17 @@ the tick and are not included.
 
 | Message | Bytes per message | Messages per tick | Bytes sent per tick |
 | --- | ---: | ---: | ---: |
-| ContactInfo publication, 32 IPv6 services and a token | 3 + 32 × 20 + 1 + 128 = 772 | 250 | 193,000 |
+| ContactInfo publication, 32 IPv6 services and a token | 5 + 32 × 20 + 1 + 128 = 774 | 250 | 193,500 |
 | Referral, 909 IPv6 sockets and 2 IPv4 sockets | 5 + 909 × 18 + 2 × 6 = 16,379 | 1 | 16,379 |
-| **Total** | | | **209,379** |
+| **Total** | | | **209,879** |
 
 ### Received traffic
 
 Every validator sends the same traffic, so a validator receives what it
-sends, 52,586 bytes per second on average. One peer contributes
-52,586 / 3,999 = 13.15 bytes per second.
+sends, 52,612 bytes per second on average. One peer contributes
+52,612 / 3,999 = 13.16 bytes per second.
 
-The direct messages arrive at a steady 4,566 bytes per second. The referral
+The direct messages arrive at a steady 4,592 bytes per second. The referral
 passes arrive at random. Each peer sends two passes per second and picks this
 validator for one pass in 3,999, independently of the other peers. The number
 of passes that start at one validator in one second therefore follows a
@@ -655,9 +670,9 @@ Each entry states a deliberate cost and what the design gets for it.
   keys multiplies each bound by the number of keys, and SIMD-0357 sets the
   price of a key.
 - **The mesh dials wherever a participant points.** Colluding identities can
-  point about [10 MB per second](beacon-limits.md#3-traffic-the-mesh-can-point-at-one-address) of dials at an address they do not own,
-  because a receiver cannot tell such a socket from an honest one before
-  dialing.
+  point dials at an address they do not own, because a receiver cannot tell
+  such a socket from an honest one before dialing. The [limits chapter](beacon-limits.md#3-traffic-the-mesh-can-point-at-one-address)
+  gives the amount.
 - **The full mesh grows with the roster.** Connections, keepalives, and
   direct messages grow in proportion to the roster, which avoids relaying
   records.
@@ -695,18 +710,8 @@ of the limits and of the QUIC implementation.
   today. The bucket for changed records in the [limits chapter](beacon-limits.md#1-rate-limits) limits how often the
   target can change and does not stop the redirection. [Section 2](#service-sockets-used-by-other-modules) covers the
   services that run over QUIC.
-- **Reflected dials can reach other services.** The [socket checks](beacon-implementation.md#dials) refuse only
-  another identity's Beacon socket. A hint or a published socket can name
-  another service of a validator. ALPN lets that service reject the handshake
-  cheaply, but the attempt still uses any handshake budget that the service
-  applies before TLS.
-- **The mesh can be pointed at one address.** No dial limit is keyed by the
-  destination. Colluding identities can name one address in their hints and
-  published sockets, and every validator then dials it. Hints send the
-  address at most 9.6 MB per second, 77 Mbit/s, and each colluding identity
-  adds 64 KB per second through its published socket, as the [limits chapter](beacon-limits.md#3-traffic-the-mesh-can-point-at-one-address) derives.
-  A limit for each destination prefix would lower this. The design leaves it out, because colluding peers could use it to
-  block honest dials into a prefix and it slows a join into a dense prefix.
+- **Reflected dials can reach other services.** The [socket checks](beacon-implementation.md#dials) refuse only another identity's Beacon socket. A hint can name another service of a validator, and a published Beacon port can name another service at the publisher's own address. ALPN lets that service reject the handshake cheaply, but the attempt still uses any handshake budget that the service applies before TLS.
+- **The mesh can be pointed at one address.** A validator can broadcast a hint  to all validators pointing at some victim node. This will draw connection attempts at the victim node. With PQC e.g. QUIC initial packets are more than 1KB each and can generate significant bandwidth. Through rate limits, the amount of traffic is currently limited to 160KB per second in a converged cluster. 
 
 None of these attacks is new, and none is the cheapest of its kind.
 
