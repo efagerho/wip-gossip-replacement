@@ -45,7 +45,8 @@ One dial scheduler handles dials to published sockets, hint dials, and
 redials, and applies every limit below.
 
 **A peer's Beacon socket.** Form it from the source IP address of the peer's
-incoming connection and the Beacon port in its record. Dial peers from the
+incoming connection and the Beacon port in its record. The rules below call
+this the peer's published socket. Dial peers from the
 IP address of the validator's own Beacon socket. An IPv6 socket bound to the
 wildcard address can send from a temporary address, so bind to the Beacon
 address.
@@ -136,10 +137,11 @@ Apply the steps below to each Initial packet in this order, and drop the
 packet without a reply at the first step that fails.
 
 1. **Validate the source.** Require a valid Retry token or return token.
-2. **Classify the source.** A source is **known** in two cases. Its address
-   is the Beacon address of a peer, from a live ContactInfo record or a last
-   verified socket. Or the dial carries a valid return token, which makes
-   that one dial known whatever its address. Every other source is
+2. **Classify the source.** A source is **known** in two cases. Its IP
+   address is that of a peer's Beacon socket, either the current one or the
+   last verified one. Or the dial carries a valid return token, which makes
+   that one dial known whatever its address. The source port plays no part,
+   because a peer may dial from any port. Every other source is
    **unknown**.
 3. **Limit each source.** Count IPv4 sources by address and IPv6 sources by
    /64.
@@ -384,8 +386,6 @@ of the protocol.
 
 ### Rules not yet written
 
-- **Known sources.** The handshake limits do not say whether a known source
-  matches by IP address alone or by address and port.
 - **Node key algorithm.** The algorithm of the node key, its code point in
   TLS, and its certificate encoding are not chosen. The sizes in [section 2](#handshake-size)
   assume a key of at most 1,200 bytes and a proof of at most 1,100 bytes.

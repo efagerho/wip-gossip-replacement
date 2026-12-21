@@ -136,8 +136,8 @@ knows which peer is dialing.
   - *Lowest rate.* The rate never drops below 1 dial per minute. A validator
     connected to all the stake can then still reach a backup or a small
     validator. The cost shows when an attacker keeps every bucket empty: the
-    [simulated join](gossip-replacement-design.md#6-cold-discovery) then takes a median of 108 s. A lowest rate of 1 dial
-    per 15 seconds would give 44 s.
+    [simulated join](gossip-replacement-design.md#6-cold-discovery) then takes a median of 112 s. A lowest rate of 1 dial
+    per 15 seconds would give 45 s.
   - *Capacity.* A validator has at most 64 hint dials in flight. The
     [simulated join](gossip-replacement-design.md#6-cold-discovery) then takes a median of 9.40 s. A capacity of 256
     gives 8.56 s, and no limit gives 7.89 s. A larger capacity also allows a
@@ -329,7 +329,7 @@ validators. Such an attacker can already drop or delay any packet.
   so keep a validator's bucket for hint dials empty. The validator then
   makes one hint dial per minute in normal operation. Honest hints still get
   the next token, because of the [choice of referrer](beacon-implementation.md#referral-hints). A newcomer's join
-  takes about 108 s under this attack, against 9 s without it. Redials and
+  takes about 112 s under this attack, against 9 s without it. Redials and
   dials to published sockets are not affected.
 - **Speed up hint dials by taking stake offline.** Every validator refills
   its bucket faster when more stake is offline. An attacker would have to

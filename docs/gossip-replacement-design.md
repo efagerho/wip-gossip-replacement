@@ -149,6 +149,8 @@ Beacon needs the following from the channel between two peers.
 - Mutual authentication of both node keys.
 - A check that both peers belong to the same cluster.
 - A check of the return path before the accepting side does expensive work.
+- The source IP address of each connection, as that check confirmed it. It
+  gives the peer's Beacon address.
 - A place in the dialer's first packet for a return token.
 
 Any transport with these properties can carry Beacon. [Implementation section 2](beacon-implementation.md#2-quic-implementation) specifies the
@@ -484,8 +486,9 @@ enough. The simulation in [section 6](#6-cold-discovery) chooses uniformly.
 **Contents of a pass.** Walk the Beacon peer list in node-key order. Include
 the sender's own Beacon socket and at most one socket for each other
 participating node, including each backup under its own key. A peer's socket
-is eligible only while both a working, authenticated outgoing connection and
-the owner's live ContactInfo record identify that socket.
+is eligible only while the validator has a working, authenticated outgoing
+connection to it and the owner's incoming connection and live ContactInfo
+record still give that socket.
 
 ### From hint to verified peer
 
@@ -687,7 +690,7 @@ Each entry states a deliberate cost and what the design gets for it.
   protocol needs only one ordered channel from the transport.
 - **A newcomer trusts its seeds.** A malicious seed can list only colluding
   nodes, and an attacker can delay joins by filling a seed's [pool for unknown
-  sources](beacon-implementation.md#handshakes) with first packets that carry no token. The design requires no
+  sources](beacon-implementation.md#handshakes) with handshakes of its own. The design requires no
   defence.
 - **The accepting side works first.** TLS 1.3 makes the accepting side do its
   public-key work before the dialer proves anything, and the [handshake limits](beacon-implementation.md#handshakes)
