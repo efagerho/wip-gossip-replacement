@@ -121,8 +121,9 @@ knows which peer is dialing.
   second.
 
 - **Hint dials.** A hint dial takes a token when it starts. It gets the
-  token back if a roster identity answers. Only dials that fail use up the
-  bucket.
+  token back if it reaches a roster identity that the validator was not yet
+  connected to. Every other dial uses up a token, whether nothing answers or
+  an identity that is already connected does.
   - *Refill rate.* The rate depends on how much of the stake the validator
     is connected to. A validator connected to none of the stake refills at 1
     dial per second. A validator connected to half of it refills at 1 dial
@@ -160,17 +161,12 @@ the two read budgets allow at most 31,992 bytes of direct messages and
 | Age of a Retry token it accepts | At most 10 s | Chosen | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 | Age of a return token it accepts | At most 1 hour, accepted once | Chosen | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
 | Rotation of the token keys | Every hour, and the previous key stays valid | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
-| Next dial of a hinted socket that an already connected identity answered | After 5 minutes | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 
 - **Token ages.** A Retry token must outlive one round trip. One hour for a
   return token covers the early redials after both connections are lost.
 - **Rotation of the token keys.** A validator accepts tokens made with its
   current key or the one before. A return token lives for 1 hour, so a key
   must stay valid for at least that long after it is replaced.
-- **Hinted socket that a connected identity answered.** The dial succeeds
-  and gets its token back, so the bucket does not limit it. Without this
-  wait, the validator would dial the socket again on every referral that
-  lists it. A hinted socket that does not answer is not remembered.
 
 ### The validator's own pace
 
@@ -240,7 +236,6 @@ validator dials and sends referrals.
 | Sources with handshake limiter state | 65,536 unknown sources, and one known source for each roster identity | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Used return tokens remembered | 65,536 | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 | Queued candidates | `2 × M` | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
-| Hinted sockets remembered after a connected identity answered | 512 | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 
 - **Pending connection attempts.** Open. There is no use in holding more
   attempts than the validator can run handshakes for.
@@ -253,7 +248,6 @@ validator dials and sends referrals.
 - **Queued candidates.** `M` useful hints and as many again that fail. Each
   referrer's first candidate is kept outside this total, which adds at most
   one entry for each roster identity.
-- **Hinted sockets remembered.** The cap bounds memory.
 
 ## 3. Traffic the mesh can point at one address
 

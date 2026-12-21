@@ -280,7 +280,9 @@ Beacon address. The owner's Beacon socket is the source IP address of the
 connection that delivered the record, with that port. The transport has
 already checked that the owner receives packets at that address, so a
 validator can only be dialed at an address it holds. A validator must
-therefore dial its peers from the IP address of its Beacon socket.
+therefore dial all its peers from the one IP address of its Beacon socket. A
+cluster uses one address family for Beacon, because an IPv4 validator and an
+IPv6 validator cannot connect to each other.
 
 **Dialing the publisher.** Compare that socket with the socket
 the validator has verified, or is verifying, for that owner.

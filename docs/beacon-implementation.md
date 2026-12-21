@@ -46,10 +46,11 @@ redials, and applies every limit below.
 
 **A peer's Beacon socket.** Form it from the source IP address of the peer's
 incoming connection and the Beacon port in its record. The rules below call
-this the peer's published socket. Dial peers from the
-IP address of the validator's own Beacon socket. An IPv6 socket bound to the
-wildcard address can send from a temporary address, so bind to the Beacon
-address.
+this the peer's published socket. Dial every peer from the
+IP address of the validator's own Beacon socket, so that all peers know the
+validator by one socket. An IPv6 socket bound to the wildcard address can
+send from a temporary address, so bind to the Beacon address. A validator
+with an IPv4 and an IPv6 address uses one of them for Beacon.
 
 **Socket checks.** Do not dial a socket that has port 0 or an address that is
 unspecified, loopback, private, link-local, multicast, broadcast, or
@@ -115,10 +116,12 @@ dials.
 
 - A hint dial takes a token when it starts. Start none while the bucket is
   empty.
-- A dial returns its token when its handshake authenticates a roster key. It
-  does not wait for the return dial. The key may be unexpected, already
-  connected, or the validator's own.
-- A dial that authenticates no roster key keeps its token.
+- A dial returns its token when its handshake authenticates a roster
+  identity that the validator has no verified connection to. It does not
+  wait for the return dial.
+- Every other dial keeps its token. That covers a dial that authenticates no
+  roster key, one that an already connected identity answers, and one that
+  the validator's own key answers.
 
 The refill rate and the capacity depend on stake.
 
@@ -347,9 +350,8 @@ patch.
 - **A hint dial can reach the validator itself.** If a dial is answered with
   the validator's own key, close it.
 - **A hint dial can reach an identity that is already connected.** Close the
-  new connection and keep the existing connection and record. Remember the
-  socket and drop hints for it for the period in the [limits chapter](beacon-limits.md#1-rate-limits). When
-  that record is full, forget the oldest first.
+  new connection and keep the existing connection and record. The dial keeps
+  its token, and the socket is not remembered.
 
 ### Decoding messages
 
