@@ -97,8 +97,18 @@ already verified, or has a dial in flight. When `M` is zero, drop every hint.
 that failed, and dial the socket again only when a later referral lists it.
 
 **Queued candidates.** Bound the candidates queued for each referrer and in
-total. When the total is reached, evict from the referrer that holds the
-most. If several referrers list the same socket, queue it once.
+total.
+
+- Every referrer can always keep one candidate. That candidate does not
+  count toward the total, and no other referrer's hints can remove it.
+- When the total is reached, evict from the referrer that holds the most.
+- If no referrer holds more than the referrer of the incoming hint, drop the
+  incoming hint.
+
+A socket that several referrers list waits in the queue of each of them.
+Dial it on the turn of whichever referrer is chosen first, and then remove it
+from the other queues. A referrer that lists a socket first must not be able
+to hold it back from the others.
 
 **Bucket for hint dials.** One bucket for the whole validator limits hint
 dials.
@@ -110,7 +120,7 @@ dials.
   connected, or the validator's own.
 - A dial that authenticates no roster key keeps its token.
 
-The refill rate depends on stake.
+The refill rate and the capacity depend on stake.
 
 - Add up the stake of every roster identity that the validator has no
   verified connection to, and divide by the total roster stake. Call the
@@ -118,6 +128,10 @@ The refill rate depends on stake.
   nothing.
 - Refill at the full rate multiplied by the missing share.
 - Never refill slower than the lowest rate.
+- Set the capacity to the full capacity multiplied by the missing share,
+  rounded up, and never below the lowest capacity. A dial in flight holds a
+  token, so count it toward the capacity. When the capacity shrinks, discard
+  the tokens above it.
 - Work out the missing share again when a connection is verified or lost,
   and when the roster changes.
 

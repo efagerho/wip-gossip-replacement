@@ -9,7 +9,12 @@
 //!
 //! The newcomer's hint dials draw on one bucket of `hint_burst` tokens. A dial
 //! takes a token when it starts and returns it when it authenticates its peer.
-//! Each token goes to the referrer with the fewest dials in flight.
+//! Each token goes to the referrer with the fewest dials in flight. A socket that
+//! several referrers list waits in each of their queues and is dialed for
+//! whichever is chosen first.
+//!
+//! The bucket's capacity shrinks with the share of stake the newcomer has still
+//! to verify, down to `MIN_HINT_BURST`.
 //!
 //! Without an attack every dial succeeds, so the bucket's refill plays no part.
 //! With `attack` set, a referrer that lists only dead sockets has emptied every
@@ -76,6 +81,8 @@ enum Event {
 
 // The referrer of dead sockets. It sorts after every resident.
 const ATTACKER: usize = usize::MAX;
+// The smallest capacity of a bucket for hint dials.
+const MIN_HINT_BURST: usize = 2;
 // A hint dial is abandoned when no reply has arrived after this wait.
 const FIRST_REPLY_WAIT: Duration = Duration::from_secs(1);
 
@@ -194,6 +201,8 @@ impl Network {
             u64::from(self.settled_refill_ms).max(u64::from(self.hint_refill_ms)) * 1_000_000;
         let mut tokens = if self.attack { 0 } else { self.hint_burst };
         let mut dials_started = 0u64;
+        // Hint dials in flight that will return their token.
+        let mut returning = 0usize;
         if self.attack {
             referrers.insert(
                 ATTACKER,
@@ -252,13 +261,14 @@ impl Network {
             match event {
                 Event::DialDone => {
                     referrers.get_mut(&node).unwrap().in_flight -= 1;
+                    returning -= 1;
                     tokens += 1;
                 }
                 Event::DeadDialExpired => {
                     referrers.get_mut(&node).unwrap().in_flight -= 1;
                 }
                 Event::Refill => {
-                    tokens = (tokens + 1).min(self.hint_burst);
+                    tokens += 1;
                     // The newcomer's refill slows as it verifies more of the stake.
                     let missing = checks.missing_at(now) as u64;
                     let wait_ns = (refill_ns * residents as u64)
@@ -291,7 +301,7 @@ impl Network {
                         let referrer = referrers.entry(node).or_default();
                         for peer in chunk {
                             checks.socket_known[peer] = checks.socket_known[peer].min(now);
-                            if checks.state[peer] == Check::Unknown {
+                            if checks.state[peer] != Check::Started {
                                 checks.state[peer] = Check::Queued;
                                 referrer.queue.push_back(peer);
                             }
@@ -320,6 +330,12 @@ impl Network {
 
             // Spend the tokens. Each one goes to the referrer with the fewest dials in
             // flight, and among those to the one served least recently.
+            // The capacity follows the share of stake left to verify. Tokens held by
+            // dials in flight count toward it.
+            let capacity = (self.hint_burst.saturating_mul(checks.missing_at(now)))
+                .div_ceil(residents)
+                .clamp(MIN_HINT_BURST.min(self.hint_burst), self.hint_burst);
+            tokens = tokens.min(capacity.saturating_sub(returning));
             while tokens > 0 {
                 let Some((&id, referrer)) = referrers
                     .iter_mut()
@@ -344,6 +360,7 @@ impl Network {
                     continue;
                 }
                 tokens -= 1;
+                returning += 1;
                 dials_started += 1;
                 referrer.in_flight += 1;
                 referrer.last_served = dials_started;

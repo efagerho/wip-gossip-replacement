@@ -644,17 +644,18 @@ dialed.
 
 The newcomer therefore sees a growing stream of incoming dials for about 7
 seconds and then learns the remaining sockets at once. Its hint dials draw
-on the [bucket for hint dials](beacon-implementation.md#referral-hints), which allows 64 in flight, so verifying
-the last peers takes about two seconds longer than learning their sockets.
+on the [bucket for hint dials](beacon-implementation.md#referral-hints), which allows 64 in flight at first and fewer
+as the newcomer connects to more of the stake. Verifying the last peers
+therefore takes about 3.5 seconds longer than learning their sockets.
 
 ### Simulated time to a complete Beacon peer list
 
 | Seeds contacted at startup | Time to discover all sockets (median) | Time to verify all ContactInfo records (median) | Time to verify all records (95th percentile) |
 | ---: | ---: | ---: | ---: |
-| 1 | 7.52 s | 9.40 s | 9.93 s |
-| 2 | 6.89 s | 8.80 s | 9.27 s |
-| 3 | 6.54 s | 8.46 s | 8.90 s |
-| 4 | 6.29 s | 8.21 s | 8.65 s |
+| 1 | 7.50 s | 11.04 s | 11.51 s |
+| 2 | 6.89 s | 10.45 s | 10.85 s |
+| 3 | 6.53 s | 10.10 s | 10.48 s |
+| 4 | 6.29 s | 9.86 s | 10.24 s |
 
 Each row covers 10,000 simulated joins. Run `cargo run --release --locked`
 from the repository root to reproduce the table with the default RNG seed of 42.
