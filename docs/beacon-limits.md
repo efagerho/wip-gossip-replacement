@@ -23,7 +23,7 @@ keyed by identity, not by address, and persist across connections.
 | --- | ---: | ---: | ---: | --- | --- |
 | Direct message bytes read | 4,096 bytes | 8 bytes per second | 512 s | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Referral message bytes read | 262,144 bytes | 512 bytes per second | 512 s | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
-| New Beacon sockets dialed for the peer | 2 dials | 1 dial per 5 minutes | 10 minutes | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
+| New Beacon sockets dialed for the peer | 4 dials | 1 dial per 5 minutes | 20 minutes | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Connections accepted from the peer | 4 connections | 1 connection per 5 minutes | 20 minutes | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Changed ContactInfo records applied | 4 records | 1 record per 5 minutes | 20 minutes | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | QUIC datagrams received on one connection | 512 datagrams | 4 datagrams per second | 128 s | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits), [Implementation 2](beacon-implementation.md#2-quic-implementation) |
@@ -39,7 +39,8 @@ keyed by identity, not by address, and persist across connections.
     the table below. 512 is about three times that.
   - *Capacity.* One IPv6 pass over the largest roster of 8,000 sockets is
     8 × 16,367 + 13,109 = 144,045 bytes. 256 KiB holds it with 82% to spare.
-- **New Beacon sockets.** The capacity covers the first dial and one change.
+- **New Beacon sockets.** The capacity covers the first dial, one change, and
+  two dials that fail through packet loss.
   At the refill rate an identity draws 4,800 / 300 = 16 bytes per second from
   each validator.
 - **Connections accepted.**
@@ -87,7 +88,6 @@ that peer, and its passes are small enough to start one on every tick.
 | Refusal of connections after a violation | 1 s, doubling to 5 minutes, reset after 15 minutes | Derived | [Implementation 3](beacon-implementation.md#3-implementation-traps) |
 | Bad hints before a penalty | 16, and more than the good hints | Derived | [Implementation 3](beacon-implementation.md#penalising-a-referrer) |
 | Suppression of the peer's hints after a penalty | 5 minutes, doubling to 1 hour, reset after 3 hours | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits), [Implementation 3](beacon-implementation.md#3-implementation-traps) |
-| Key updates on one connection | One at a time, and no more than the datagram bucket allows | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 
 - **Failed hint dials.** Follows from the [dial window](beacon-implementation.md#referral-hints): 16 dials at first,
   then a window of one whose failed dial holds its place for 60 s.
@@ -98,7 +98,6 @@ that peer, and its passes are small enough to start one on every tick.
   carries up to 3,999 good hints.
 - **Suppression of hints.** The schedule equals the retry of a failed hinted
   socket. The reset is three times the cap.
-- **Key updates.** QUIC allows one at a time, and each takes a datagram.
 
 ### Token buckets for each source address
 
@@ -155,15 +154,12 @@ messages per second.
 
 | Other limit | Value | Status | Section |
 | --- | --- | --- | --- |
-| Retry replies | 1 for each admitted Initial | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 | Age of a Retry token it accepts | At most 10 s | Chosen | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 | Age of a return token it accepts | At most 1 hour, accepted once | Chosen | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
 | Rotation of the token keys | Every hour, and the previous key stays valid | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 | Failed hint dials | At most 64 in any 60 s | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Retry of a failed hinted socket | After 5 minutes, doubling to 1 hour | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 
-- **Retry replies.** A Retry is smaller than the 1,200-byte Initial that
-  causes it, so one reply for each Initial cannot amplify.
 - **Token ages.** A Retry token must outlive one round trip. One hour for a
   return token covers the early redials after both connections are lost.
 - **Rotation of the token keys.** With one previous key still valid, the
@@ -173,12 +169,13 @@ messages per second.
 
 ### The validator's own pace
 
-A receiver does not enforce these. They are the
-rates at which an honest validator dials.
+A receiver does not enforce these. They are the rates at which an honest
+validator dials and sends referrals.
 
 | Limit | Value | Status | Section |
 | --- | --- | --- | --- |
 | Initial packets for one dial | 4 before the destination replies, and 4 more after a Retry | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
+| Ticks a referral pass waits for its recipient | 4 | Chosen | [Protocol 4](gossip-replacement-design.md#4-referral) |
 | Redial of a verified socket | 1 s apart, doubling to 5 minutes, then to 1 hour after the lease expires | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Reset of the redial backoff | After a connection has stayed up for 5 minutes | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 
@@ -186,6 +183,10 @@ rates at which an honest validator dials.
   a retransmission of each. An unanswered address receives at most
   4 × 1,200 = 4,800 bytes. A Retry makes the dialer send its first flight
   again, so the count starts again.
+- **Ticks a pass waits.** A 16 KiB message needs two round trips on a fresh
+  connection before the recipient can take the next one. 4 ticks are one
+  second, which allows that at a round trip of 400 ms, or one retransmission
+  at 200 ms.
 - **Redial.** The slowest redials are 30 to 60 minutes apart, 45 minutes on
   average. With 2,000 identities out of reach, a validator sends
   2,000 × 4,800 / 2,700 = 3,556 bytes per second.
@@ -194,68 +195,15 @@ rates at which an honest validator dials.
 
 ## 2. Size limits
 
-### Size limits for each message
-
-Close the connection on a message outside these limits.
-
-| Limit | Value | Status | Section |
-| --- | --- | --- | --- |
-| One Beacon message | 16,384 bytes | Chosen | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
-| Services in a ContactInfo | 1 to 32 | Chosen | [Protocol 2](gossip-replacement-design.md#2-broadcasting-contactinfo-records) |
-| Sockets in a referral message | 2,729 IPv4 or 909 IPv6, checked before allocating | Derived | [Protocol 4](gossip-replacement-design.md#4-referral), [Implementation 3](beacon-implementation.md#3-implementation-traps) |
-| Incremental snapshots in a SnapshotHashes | 1 | Derived | [Protocol 3](gossip-replacement-design.md#3-broadcasting-snapshothashes-records) |
-| Return token | 1 to 128 bytes | Chosen | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
-| One handshake message | 4,096 bytes | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
-| All handshake messages from one peer | 8,192 bytes | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
-| Certificates from one peer | 1, with no chain | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
-
-- **One Beacon message.** 16 KiB holds the largest publication 21 times and a
-  pass over 2,000 IPv4 sockets in one referral message.
-- **Services.** A record must list the Beacon service, so the minimum is 1.
-- **Sockets in a referral message.** After the tag and two counts, 16,379
-  bytes remain, which hold 16,379 / 6 = 2,729 IPv4 sockets or
-  16,379 / 18 = 909 IPv6 sockets.
-- **Incremental snapshots.** Agave announces at most one.
-- **Return token.** 128 bytes hold an address, an expiry time, and an
-  authentication tag.
-- **Handshake messages.** Assume a public key of at most 1,200 bytes and a
-  proof of possession of at most 1,100 bytes. The largest message is a
-  certificate with the key and one proof, about 2,550 bytes, which 4,096
-  holds. A whole handshake is a hello of about 1,350 bytes, the certificate,
-  a proof, and a short finished message, about 5,050 bytes, which 8,192
-  holds.
-- **Certificates.** A peer authenticates with its own key.
-
 ### Size limits for each peer
 
 | Limit | Value | Status | Section |
 | --- | --- | --- | --- |
-| Incoming connections | 1, a new one replaces the old | Derived | [Protocol 2](gossip-replacement-design.md#2-broadcasting-contactinfo-records) |
-| Streams from the dialer | 1 unidirectional, no bidirectional | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
-| Streams from the accepting side | None | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
-| Stream and connection receive windows | 16 KiB | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
-| Connection IDs for the peer | 2 | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
-| QUIC datagrams | Disabled | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
-| Messages waiting unsent for the peer | 1, at most 16,384 bytes | Derived | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
-| ContactInfo records | 1 | Derived | [Protocol 2](gossip-replacement-design.md#2-broadcasting-contactinfo-records) |
-| SnapshotHashes records | 1 | Derived | [Protocol 3](gossip-replacement-design.md#3-broadcasting-snapshothashes-records) |
-| Return tokens held | 1, the newest | Derived | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
-| Last verified sockets, kept on disk | 1 | Derived | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
-| Read budgets | 2, direct and referral | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
-| Service sockets marked as verified or mismatched | 1 mark for each service in the record, at most 32 | Derived | [Protocol 2](gossip-replacement-design.md#2-broadcasting-contactinfo-records) |
-| Dials in flight to the peer | 1 | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
-| Published socket waiting for a dial | 1, the newest | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Outgoing connections waiting for a return dial | 1, closed after 10 minutes | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Queued candidates from the peer's hints | `M` | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Hint dials in flight for the peer's hints | A window from 1 to `M`, starting at 16 | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Hint counts kept for the peer | 2, good and bad, halved every hour | Chosen | [Implementation 3](beacon-implementation.md#penalising-a-referrer) |
 
-- **Incoming connections.** A peer sends all its messages on one connection.
-- **Receive windows.** 16 KiB is one message.
-- **Connection IDs.** Migration is disabled. 2 is the smallest limit that
-  QUIC allows.
-- **Dials in flight and published socket waiting.** An identity has one
-  Beacon socket.
 - **Waiting for a return dial.** The peer's dial back can wait up to 5
   minutes for a token in its bucket for new Beacon sockets. 10 minutes is
   twice that.
@@ -279,9 +227,6 @@ Close the connection on a message outside these limits.
 
 | Limit | Value | Status | Section |
 | --- | --- | --- | --- |
-| Staked identities in one epoch | 2,000 | Derived | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
-| Backups | 2,000 | Derived | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
-| Identities on the roster, including an epoch boundary | 8,000 | Derived | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
 | Pending connection attempts | At most the handshakes in flight | Open | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 | Bytes buffered for all pending attempts | Pending attempts × 8 KiB | Open | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 | Handshakes in flight | At least 5 s of the total handshake rate | Open | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
@@ -290,12 +235,8 @@ Close the connection on a message outside these limits.
 | Sources with handshake limiter state | 65,536 unknown sources, and one known source for each roster identity | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Used return tokens remembered | 65,536 | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 | Queued candidates | `2 × M` | Chosen | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
-| Hint dials in flight | `M` | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Failed sockets remembered | 8,000 | Derived | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 
-- **Roster.** SIMD-0357 admits at most 2,000 staked identities, and each has
-  one backup. Near an epoch boundary the roster holds two epochs, 8,000 in
-  all.
 - **Pending connection attempts.** Open. An attempt beyond the handshakes in
   flight cannot be served.
 - **Handshakes in flight.** Open until the benchmark. A handshake can last
@@ -319,7 +260,7 @@ that gets no answer sends 4,800 bytes, and 3,999 validators dial.
 | --- | ---: | ---: | --- |
 | Hints, from all referrers together | 64 × 4,800 / 60 = 5,120 bytes per second | 20,474,880 bytes per second | Failed hint dials across the validator |
 | Published sockets, for each attacking identity | 4,800 / 300 = 16 bytes per second | 63,984 bytes per second | Bucket for new Beacon sockets, refill |
-| Published sockets, first burst of each attacking identity | 2 × 4,800 = 9,600 bytes | 38.4 MB | Bucket for new Beacon sockets, capacity |
+| Published sockets, first burst of each attacking identity | 4 × 4,800 = 19,200 bytes | 76.8 MB | Bucket for new Beacon sockets, capacity |
 | Redials of a socket that its validator has left | 4,800 / 2,700 = 1.8 bytes per second | 7,109 bytes per second | Redial schedule |
 
 - **Hints set the ceiling.** 20.5 MB per second is 164 Mbit/s, or about
@@ -328,3 +269,57 @@ that gets no answer sends 4,800 bytes, and 3,999 validators dial.
   MB per second, for about 23 MB per second in all.
 - **A target that answers QUIC doubles the cost.** After a Retry, each dial
   sends 4 more Initial packets, 9,600 bytes in all.
+
+## 4. Trade-offs and known issues
+
+Each limit trades a bound on an attacker against room for an honest
+validator. This section lists where that trade is visible. The
+[implementation chapter](beacon-implementation.md#4-open-issues) lists the open issues of the rules themselves.
+
+An attacker on the path between two validators is left out. It can drop or
+delay any packet, so the limits give it nothing that it does not already
+have.
+
+### Honest validators that a limit can catch
+
+- **Connections accepted.** A peer whose path keeps failing gets one
+  connection per 5 minutes once its four tokens are spent.
+- **Changed ContactInfo records.** Four changes in a row are applied. Peers
+  hold the fifth for up to 5 minutes and keep the record before it.
+- **Dial window.** Each failed hint dial halves its referrer's window and
+  holds a place for 60 seconds. Packet loss, or nodes that refuse dials,
+  therefore slow all hints from an honest referrer.
+- **Ticks a pass waits.** A recipient that cannot take a 16 KiB message
+  within one second loses the rest of that pass.
+
+### What the limits leave to an attacker
+
+- **Limits are keyed by identity.** An attacker with several roster keys gets
+  every per-peer limit once for each key.
+- **No limit by destination.** Colluding identities can point about 20.5 MB per
+  second of dials at one address, as [section 3](#3-traffic-the-mesh-can-point-at-one-address) derives. The capacity of 4
+  for new Beacon sockets adds a first burst of 76.8 MB for each identity.
+- **Bad hints before a penalty.** A referrer that pads its messages with
+  sockets the receiver has already verified is never penalised, because its
+  good hints outnumber its bad ones. Only its dial window and the budget
+  below then bound it.
+- **Failed hint dials across the validator.** Each such referrer fails one
+  dial per 60 seconds once its window is down to one. 64 of them keep the
+  budget used up, which pauses hint dialing for honest referrers too. Redials
+  and dials to published sockets continue.
+- **Redial.** An address whose validator has gone for good receives
+  3,999 × 4,800 / 2,700 = 7,109 bytes per second from the mesh until the
+  identity leaves the roster.
+- **Handshakes for an unknown source.** The limit is keyed by address, or by
+  /64 for IPv6. An attacker with a large IPv6 allocation has millions of
+  /64 prefixes, and only the bucket for all unknown sources bounds it.
+
+### Values that are not yet set
+
+- **Handshake limits.** Eleven limits are open, among them every handshake
+  bucket, the budget for Initials without a token, and the number of
+  handshakes in flight. Most wait for the [benchmark](beacon-implementation.md#handshakes).
+- **Unknown sources and a cold join.** The bucket for all unknown sources
+  must be small, so that unknown sources cannot crowd out known ones. A
+  newcomer admits about 2,000 dialing residents through that bucket within
+  seconds. No value serves both, and no rule yet lets a newcomer widen it.

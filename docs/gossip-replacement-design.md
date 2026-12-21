@@ -120,8 +120,9 @@ Three rules govern a token.
 - **Reissuing.** When the incoming connection from a peer is lost, send that
   peer a publication with a token at once, at most once every 60 seconds.
   Every renewal then carries a token until the peer connects again.
-- **Accepting.** Accept a token once, from the address it names, before it
-  expires. Treat any other token as absent, and handle the packet as one
+- **Accepting.** Accept a token for one connection attempt, from the address
+  it names, before it expires. Every packet of that attempt may carry it, so
+  a retransmitted first packet is still accepted. Treat any other token as absent, and handle the packet as one
   without a token. A token validates an address only. The handshake still
   authenticates the node key.
 
@@ -464,8 +465,10 @@ enough. The simulation in [section 6](#6-cold-discovery) chooses uniformly.
 
 - If it is, queue the next message of the pass. The pass ends with its last
   message.
-- If it is not, abandon the pass and queue nothing. The next tick starts a
-  new pass with a new choice of recipient.
+- If it is not, queue nothing and check again on the next tick. A recipient
+  on a slow or lossy path needs more than one tick to take a full message.
+- If the recipient is still not writable after 4 ticks in a row, abandon the
+  pass. The next tick starts a new pass with a new choice of recipient.
 
 **Contents of a pass.** Walk the Beacon peer list in node-key order. Include
 the sender's own Beacon socket and at most one socket for each other

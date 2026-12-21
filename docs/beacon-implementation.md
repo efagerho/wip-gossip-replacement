@@ -35,8 +35,8 @@ only the newest record once the budget refills.
 **Staying inside the referral budget.** A sender's own pacing keeps it inside
 the budget, and it keeps no count of what a recipient has read. If a
 recipient's budget is empty anyway, the recipient stops reading. Its
-connection is then not writable, so the sender abandons the pass and chooses
-again on the next tick.
+connection is then not writable, so the sender waits up to 4 ticks, then
+abandons the pass and chooses again.
 A full IPv4 pass behind an empty budget takes 47 seconds to read, and a full
 IPv6 pass takes 141 seconds. Both leave the next publication inside the
 15-minute lease.
@@ -302,12 +302,8 @@ A TLS library with a custom certificate verifier lets the verifier accept any
 proof. Both sides must verify the proof against the key in the certificate,
 then check that the key is on the stake roster.
 
-Accept one certificate and no chain. Reject a handshake message over the
-limit for one message, and close the connection once a peer's handshake
-messages exceed the limit for their total. The [limits chapter](beacon-limits.md#2-size-limits) gives both. In Quinn, `TransportConfig::crypto_buffer_size` sets the
-total.
-
-
+Accept one certificate and no chain. Beacon sets no size limit of its own on
+handshake messages. The limits of the TLS handshake apply.
 
 ### Handshake size
 
@@ -341,8 +337,10 @@ total.
   dialer a Retry round trip and nothing else.
 - **Return tokens.** The dialer carries a return token in the token field of
   its Initial packet. The stack must create a token for a given IP address,
-  accept it once in an Initial from that address as address validation, and
-  treat an invalid, expired, or reused token as absent. A dialer must be able
+  accept it for one connection attempt from that address as address
+  validation, and treat an invalid, expired, or reused token as absent. A
+  retransmitted Initial of the same attempt carries the same token and the
+  same destination connection ID, and it is not a reuse. A dialer must be able
   to attach a token it was given to a dial.
 
 ### Work before validation
@@ -503,10 +501,11 @@ lost packets and their retransmission.
 
 - **A stalled recipient.** A pass stays with one recipient across ticks. A
   recipient can stop reading after it is chosen, or grant flow-control credit
-  one byte at a time. A sender that waits for it stops all referrals from the
-  validator. [Protocol section 4](gossip-replacement-design.md#4-referral) abandons the pass when the recipient is not writable,
+  one byte at a time. A sender that waits for it without limit stops all referrals from the
+  validator. [Protocol section 4](gossip-replacement-design.md#4-referral) abandons the pass once the recipient has not
+  been writable for 4 ticks,
   and [protocol section 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) defines writable so that one byte of credit does not pass. A
-  stalling recipient then costs one tick each time it is chosen, and its
+  stalling recipient then costs at most 4 ticks each time it is chosen, and its
   unsent message keeps it out of the choice until the message drains.
 - **No referral on connect.** Only the tick starts a pass, and it chooses the
   recipient at random. A new connection must not trigger a pass, or a peer
@@ -597,7 +596,6 @@ open issues of the protocol itself.
 
 ### Rules not yet written
 
-
 - **Hints that fail the socket checks.** They are dropped at no cost to the
   referrer and do not count toward its penalty, although no honest referrer
   sends them.
@@ -606,9 +604,8 @@ open issues of the protocol itself.
   narrows what one roster identity makes known.
 
 - **Node key algorithm.** The algorithm of the node key, its code point in
-  TLS, and its certificate encoding are not chosen. The handshake size limits
-  assume a key of at most 1,200 bytes and a proof of at most 1,100 bytes,
-  which ML-KEM-768 meets.
+  TLS, and its certificate encoding are not chosen. The sizes in [section 2](#handshake-size) assume a key of at most 1,200 bytes and a proof of at
+  most 1,100 bytes, which ML-KEM-768 meets.
 
 ### Residual risks of the fixes
 
@@ -630,18 +627,13 @@ open issues of the protocol itself.
   of that referrer's hints, without any penalty. It matters only while the
   receiver is joining or recovering, and the residents dial it themselves
   then.
-- **Hint failure budget.** Colluding referrers can keep the budget of 64
+- **Hint failure budget.** 64 colluding referrers that avoid the penalty by
+  padding their messages with verified sockets can keep the budget of 64
   failed hint dials per minute used up and pause hint dialing. Redials and
   dials to published sockets continue.
-- **Datagram counting in Quinn.** [Section 2](#traffic-inside-a-connection) describes the two gaps of counting
-  by polling before decryption. An attacker on the path can get an honest
-  peer's connection closed, which it could also do by dropping packets. The
-  close is not a violation, so the peer is not refused. A peer can also flood
-  a connection for one polling interval, and it pays for that only with a
-  token from its bucket for accepted connections.
-- **Token replay on the path.** A return token travels unencrypted in the
-  first packet. An observer on the path can use it before the peer does, and
-  the peer then starts without a token.
+- **Datagram counting in Quinn.** [Section 2](#traffic-inside-a-connection) describes the gap of counting
+  by polling. A peer can flood a connection for one polling interval, and it
+  pays for that only with a token from its bucket for accepted connections.
 
 ### Not yet verified
 
@@ -653,5 +645,4 @@ open issues of the protocol itself.
 - **QUIC stack.** No implementation has been checked against the requirements
   in [section 2](#2-quic-implementation). Creating a token for a given address and attaching one to a
   dial are new requirements on the stack.
-- **Handshake message size.** No TLS library has been checked for a limit of
-  4,096 bytes on one handshake message.
+

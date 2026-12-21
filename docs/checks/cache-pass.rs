@@ -8,6 +8,7 @@ const LEASE_MS: u64 = 900_000;
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 const MAX_PEERS: usize = 1999;
 const PUBLICATIONS_PER_TICK: usize = 250;
+const PASS_WAIT_TICKS: u8 = 4;
 const MESSAGE_TAG_BYTES: usize = 1;
 const REFERRAL_OVERHEAD: usize = MESSAGE_TAG_BYTES + 4; // Two socket counts.
 const LOCAL: char = 'B';
@@ -71,6 +72,8 @@ struct Sender {
     next_tick: u64,
     // Recipient and last visited key of a pass spanning multiple ticks.
     pass: Option<(char, Option<char>)>,
+    // Ticks in a row for which the recipient of the pass was not writable.
+    pass_waited: u8,
     last_direct_peer: Option<char>,
     direct_writes: BTreeMap<char, Entry>,
     referral_write: Option<(char, Vec<u8>)>,
@@ -178,6 +181,7 @@ impl Sender {
         self.next_tick = now + TICK_MS;
         self.send_publications(now);
         // The caller supplies the outcome of the sender's random choice.
+        let in_progress = self.pass.is_some();
         let Some((id, last_key)) = self
             .pass
             .take()
@@ -188,6 +192,13 @@ impl Sender {
         let Some(peer) = self.outgoing.get(&id) else {
             return;
         };
+        if peer.blocked && in_progress && self.pass_waited + 1 < PASS_WAIT_TICKS {
+            // Give a slow recipient another tick before abandoning the pass.
+            self.pass_waited += 1;
+            self.pass = Some((id, last_key));
+            return;
+        }
+        self.pass_waited = 0;
         if peer.blocked || peer.last_sent.is_none() {
             return;
         }
@@ -428,6 +439,29 @@ fn check_pass_limits() {
     assert!(node.pass.is_none());
     node.send_tick(750, Some(other));
     assert_eq!(node.referral_write.take().unwrap().0, other);
+    node.direct_writes.clear();
+
+    // A pass waits for a recipient that is not writable and resumes when it is.
+    assert!(node.pass.is_some());
+    node.outgoing.get_mut(&other).unwrap().blocked = true;
+    for tick in 4..7 {
+        node.send_tick(tick * TICK_MS, Some(first));
+        assert!(node.referral_write.is_none());
+        assert_eq!(node.pass.unwrap().0, other);
+    }
+    node.outgoing.get_mut(&other).unwrap().blocked = false;
+    node.send_tick(7 * TICK_MS, Some(first));
+    assert_eq!(node.referral_write.take().unwrap().0, other);
+    node.direct_writes.clear();
+
+    // After 4 ticks in a row without a writable recipient, the pass is abandoned.
+    assert!(node.pass.is_some());
+    node.outgoing.get_mut(&other).unwrap().blocked = true;
+    for tick in 8..12 {
+        node.send_tick(tick * TICK_MS, Some(first));
+        assert!(node.referral_write.is_none());
+    }
+    assert!(node.pass.is_none());
 }
 
 fn check_full_mesh_publication() {
