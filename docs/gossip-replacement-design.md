@@ -308,7 +308,7 @@ key of the record's owner, and reports the result to Beacon.
 
 A module reports only a completed handshake, because a dial that times out
 says nothing about who controls the address. After a mismatch, Beacon does
-at least this.
+the following and nothing more.
 
 - **Withhold the socket.** Stop handing out the mismatched service socket to
   any module. The owner's other services and its Beacon connection are not
@@ -319,10 +319,11 @@ at least this.
 - **Clear on change.** Clear the mark when the owner publishes a different
   socket for that service, or when its record expires.
 
-A mismatch has honest causes. An operator can move an identity between
-machines, and for a moment the old record names a socket where the other
-identity answers. [Section 8](#rules-not-yet-written) leaves open whether Beacon does more, such as
-penalising the owner.
+A mismatch never counts against the owner, and it never causes Beacon to
+drop the record. The owner may not have caused it. An attacker on the path
+can answer a module's connection in the owner's place with its own roster
+key. An operator can also move an identity between machines, and for a
+moment the old record names a socket where the other identity answers.
 
 A service without a handshake cannot be checked this way. Turbine and repair
 send UDP datagrams to the advertised socket, and nothing shows who receives
@@ -488,8 +489,7 @@ is the validator at the hinted socket.
 A can forward the socket once the return connection authenticates the same node
 key and the live ContactInfo lists the Beacon socket A dialed.
 
-Hint dials pass the [dial limits](beacon-implementation.md#dials) and the [hint limits](beacon-implementation.md#referral-hints). If a
-referrer repeatedly sends unusable hints, the validator suppresses that
+Hint dials pass the [dial limits](beacon-implementation.md#dials) and the [hint limits](beacon-implementation.md#referral-hints). If most of a referrer's hints are bad, the validator suppresses that
 referrer's hints as [implementation section 3](beacon-implementation.md#penalising-a-referrer) describes. The penalty applies only to the
 processing of hints from that referrer.
 
@@ -720,8 +720,6 @@ None of these attacks is new, and none is the cheapest of its kind.
 
 ### Rules not yet written
 
-- **Response to a mismatch.** [Section 2](#service-sockets-used-by-other-modules) sets only the minimum. No rule says
-  whether a mismatch counts against the owner, or how many mismatches a
-  record may collect before Beacon drops it.
+
 - **Several vote accounts for one identity.** No rule says which node key
   authenticates a node identity that has more than one vote account.

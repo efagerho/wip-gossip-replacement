@@ -55,8 +55,13 @@ newest changed record. Apply it when the bucket refills.
 
 **Datagrams.** Charge every QUIC datagram on a connection to its datagram
 bucket, as [section 2](#traffic-inside-a-connection) describes. When the bucket is empty, close the
-connection as a violation. Dropping the datagrams instead would look like
-loss to the sender.
+connection. Dropping the datagrams instead would look like loss to the
+sender.
+
+Treat the close as a violation only if the stack counts datagrams after
+decryption. A count taken before decryption includes forged datagrams, so
+it does not show that the peer sent them. The identity may then reconnect at
+once, and its bucket for accepted connections bounds how often.
 
 ### Dials
 
@@ -137,7 +142,8 @@ referrer with a window.
   completes when its handshake has authenticated a roster key. It does not
   wait for the return dial.
 - Each dial that fails halves the window, down to one, and keeps its place in
-  the window for 60 seconds.
+  the window for 60 seconds. A dial fails when it authenticates no roster
+  key.
 
 The referrer penalty in [section 3](#penalising-a-referrer) suppresses a referrer whose window stays
 small.
@@ -160,18 +166,19 @@ packet without a reply at the first step that fails.
 
 1. **Validate the source.** Require a valid Retry token or return token. Every
    later step relies on the source address being genuine.
-2. **Check for a ban.** Drop the packet if the source is banned or blocked.
-3. **Classify the source.** A source is **known** if its address matches the
+2. **Classify the source.** A source is **known** if its address matches the
    Beacon socket in a live ContactInfo record or a last verified socket. A
    dial that presents a valid return token also counts as known, whatever its
    address. Every other source is **unknown**.
+3. **Check for a block or a ban.** Drop the packet if the source is unknown
+   and is blocked or banned. A known source is never blocked or banned.
 4. **Limit each source.** Count IPv4 sources by address and IPv6 sources by
    /64, for limits, blocks, and bans alike.
 5. **Limit the pools.** Unknown sources share a small pool. Known sources use
    the rest of the total and are never displaced by unknown ones.
 
 **Priority for return tokens.** A valid return token shows that this
-validator dialed the peer and asked it to dial back. Step 3 therefore admits
+validator dialed the peer and asked it to dial back. Step 2 therefore admits
 the dial through the known pool, ahead of every dial that a Retry validated
 from an unknown address. The token is accepted once, so it makes one dial
 known and not its address. The address becomes known when the peer's
@@ -196,19 +203,22 @@ the key is absent.
 authenticating a roster key, block that source. Lengthen the block on each
 further failure, on the block schedule. This covers a handshake that times
 out and a key that is not on the roster. When the block list is full, evict
-the block that expires soonest. Known sources are only rate-limited,
-because a validator with an older roster can fail this way honestly.
+the block that expires soonest.
 
-**Banning a source.** If a source presents a certificate and its proof of
-possession fails, ban that source. Lengthen the
-ban on each repeat, on the ban schedule. The ban applies to known and
-unknown sources alike, because no honest implementation sends a proof
-that fails. The Retry token or return token proves that the source received a packet at the
-address, so a host cannot get another host's address banned by spoofing it.
-A ban covers every host behind the address. An attacker that shares an
-address with a validator, or sits on the path to it, can therefore get that
-address banned for up to an hour. When the ban list is full, evict the ban
-that expires soonest.
+**Banning a source.** If an unknown source presents a certificate and its
+proof of possession fails, ban that source. Lengthen the ban on each repeat,
+on the ban schedule. No honest implementation sends a proof that fails. The
+Retry token proves that the source received a packet at the address, so a
+host cannot get another host's address banned by spoofing it. When the ban
+list is full, evict the ban that expires soonest.
+
+**Known sources are only rate-limited.** Do not block or ban a known source,
+and do not block or ban the source of a dial that presented a valid return
+token. A block or a ban covers every host behind an address. A host that
+shares an address with a validator, or sits on the path to it and replays
+its return token, could otherwise shut that validator out. Such a host can
+keep failing handshakes at the rate for a known source, and the per-source
+bucket bounds that.
 
 **State for each source.** Forget a source's block or ban entry when its
 doubling resets. Drop a source's handshake bucket once it is full again,
@@ -418,7 +428,8 @@ carry no message bytes, and each one costs a decryption. [Section 1](#enforcing-
   includes forged datagrams. An attacker on the path, who sees the connection
   ID, can then inflate a peer's count and get its connection closed. Forged
   datagrams from elsewhere cannot, because the connection ID is random and
-  migration is disabled.
+  migration is disabled. Until the stack counts after decryption, an empty
+  bucket closes the connection without a violation, as [section 1](#enforcing-the-other-buckets-for-a-peer) states.
 - **Key updates.** The stack must reject a key update from a peer that
   arrives before the previous one is complete, as QUIC requires.
 
@@ -446,7 +457,14 @@ open.
   with the validator's own key, close it and do not count a failed hint.
 - **A hint dial can reach an identity that is already connected.** Close the
   new connection and keep the existing connection and record. Only the owner's
-  publication changes its socket. Count the hint as unusable.
+  publication changes its socket. Do not count the hint against its referrer,
+  because a roster identity answered. Remember the socket as failed, so that
+  it is not dialed again before its retry time.
+- **One socket can answer with different keys.** A node that holds two roster
+  keys can present one key to the peers it dials and another to everyone
+  else. The peers that verified the first key list the socket in their
+  referrals, and every other validator finds the second key there. The rule
+  above keeps those referrers from being penalised.
 
 ### Decoding messages
 
@@ -497,22 +515,58 @@ lost packets and their retransmission.
 
 ### Penalising a referrer
 
-A node that refuses dials makes every referrer that lists its socket look
-unreliable. A penalty based on the number of failed hints lets a few such
-nodes turn a validator against its honest referrers.
+A node can make an honest referrer's hints fail. It connects to one validator,
+which then lists its socket, and it refuses every other dial. A penalty that
+looks only at dialed hints would suppress that referrer, because in a settled
+mesh this is the only one of its hints that anyone dials.
 
-Judge a referrer by the share of its hints that failed. Penalise it only when
-more than half of its remembered dialed hints failed. Do not count a failure for
-a socket that another referrer also listed in the same period.
+Judge a referrer over everything it sends. Keep two counts for each referrer
+and halve both every hour.
+
+- **Good hints.** A hint whose socket the validator has already verified, and
+  a hint whose dial reaches a roster identity. That holds also when the
+  identity is unexpected, already connected, or the validator itself, because
+  the socket is a live Beacon endpoint.
+- **Bad hints.** A hint whose dial authenticates no roster key. Do not count
+  a socket that another referrer also listed in the past hour.
+
+A hint that is dropped before dialing for any other reason counts as neither.
+Penalise a referrer when its bad hints reach the threshold in the [limits chapter](beacon-limits.md#1-rate-limits)
+and outnumber its good hints. An honest pass over the full mesh carries
+thousands of good hints, so a few refusing nodes cannot get its sender
+penalised. A referrer that sends mostly bogus sockets has no good hints to
+set against them.
+
+Halve the counts and never set them to zero. A pass counts its good hints
+when it arrives and its bad hints only as their dials time out. If the counts
+started again from zero in between, the late bad hints would stand alone and
+a few refusing nodes could get an honest referrer penalised.
 
 A penalised referrer's hints are dropped on the suppression schedule in
-the [limits chapter](beacon-limits.md#1-rate-limits). When
-the period ends, start the referrer's dial window at 1 and its record of
-dialed hints empty.
+the [limits chapter](beacon-limits.md#1-rate-limits). When the period ends, start the referrer's dial
+window at 1 and its count of bad hints at zero, and keep its good hints.
 
 ### Reconnecting after a violation
 
-A peer whose connection was closed for a protocol violation can dial again at
+A violation is an error in what the peer itself sent on an authenticated
+connection. No third party can cause one. These are the violations.
+
+- A message that [protocol section 1](gossip-replacement-design.md#beacon-messages) says closes the connection: an unknown
+  tag, an invalid count, a size over the limit, the wrong direction, or any
+  message before the first publication.
+- A ContactInfo or SnapshotHashes record that breaks the rules of its wire
+  format.
+- A stream that the peer resets or finishes, and any stream beyond the one
+  it is allowed.
+- A key update before the previous one is complete.
+- An empty datagram bucket, if the stack counts datagrams after decryption.
+
+The following close a connection without a violation, because the network or
+another party can cause them: a missed deadline, an idle timeout, a channel
+that ends in the middle of a message, and an empty bucket for accepted
+connections.
+
+A peer whose connection was closed for a violation can dial again at
 once, and each attempt costs the accepting side a handshake. After closing a
 connection for a violation, refuse that identity's incoming
 connections on the refusal schedule in the [limits chapter](beacon-limits.md#1-rate-limits). The handshake must complete before the identity is known, so close
@@ -543,9 +597,7 @@ open issues of the protocol itself.
 
 ### Rules not yet written
 
-- **Violations.** No list says which events count as a protocol violation for
-  the reconnect penalty. A missed first publication deadline is one unlisted
-  case.
+
 - **Hints that fail the socket checks.** They are dropped at no cost to the
   referrer and do not count toward its penalty, although no honest referrer
   sends them.
@@ -567,15 +619,26 @@ open issues of the protocol itself.
 - **Held changes.** While the bucket for changed records is empty, peers keep
   an honest validator's old record for up to 5 minutes after its fifth change
   in a row.
-- **Bans on shared addresses.** An attacker that shares a validator's address, or sits
-  on the path to it, can get that address [banned](#handshakes).
+- **Blocks and bans on shared addresses.** A [block or a ban](#handshakes) covers every
+  host behind an unknown address. A host that shares an address with a
+  newcomer, or with a validator whose outgoing address differs from its
+  Beacon address, can keep that address blocked or banned. A known source is
+  exempt.
+- **Refusing nodes slow a referrer's hints.** Each failed hint dial halves its
+  referrer's window and holds a place in it for 60 seconds. Nodes that an
+  honest referrer lists and that refuse other validators therefore slow all
+  of that referrer's hints, without any penalty. It matters only while the
+  receiver is joining or recovering, and the residents dial it themselves
+  then.
 - **Hint failure budget.** Colluding referrers can keep the budget of 64
   failed hint dials per minute used up and pause hint dialing. Redials and
   dials to published sockets continue.
 - **Datagram counting in Quinn.** [Section 2](#traffic-inside-a-connection) describes the two gaps of counting
   by polling before decryption. An attacker on the path can get an honest
-  peer refused for a violation, and a peer can flood a connection for one
-  polling interval.
+  peer's connection closed, which it could also do by dropping packets. The
+  close is not a violation, so the peer is not refused. A peer can also flood
+  a connection for one polling interval, and it pays for that only with a
+  token from its bucket for accepted connections.
 - **Token replay on the path.** A return token travels unencrypted in the
   first packet. An observer on the path can use it before the peer does, and
   the peer then starts without a token.
