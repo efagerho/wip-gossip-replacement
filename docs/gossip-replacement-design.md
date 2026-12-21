@@ -315,8 +315,7 @@ the following and nothing more.
   any module. The owner's other services and its Beacon connection are not
   affected.
 - **Retry later.** Hand the socket out again after 5 minutes, so that a
-  module can check it again. Double the period on each further mismatch, up
-  to 1 hour.
+  module can check it again.
 - **Clear on change.** Clear the mark when the owner publishes a different
   socket for that service, or when its record expires.
 
@@ -492,9 +491,8 @@ is the validator at the hinted socket.
 A can forward the socket once the return connection authenticates the same node
 key and the live ContactInfo lists the Beacon socket A dialed.
 
-Hint dials pass the [dial limits](beacon-implementation.md#dials) and the [hint limits](beacon-implementation.md#referral-hints). If most of a referrer's hints are bad, the validator suppresses that
-referrer's hints as [implementation section 3](beacon-implementation.md#penalising-a-referrer) describes. The penalty applies only to the
-processing of hints from that referrer.
+Hint dials pass the [dial limits](beacon-implementation.md#dials) and the [hint limits](beacon-implementation.md#referral-hints). A validator
+keeps no record of how a referrer's hints fared and applies no penalty.
 
 <details>
 <summary>Example of forwarding a peer's socket after verification</summary>
@@ -623,19 +621,18 @@ dialed.
    the newcomer dials those it still lacks.
 
 The newcomer therefore sees a growing stream of incoming dials for about 7
-seconds and then learns the remaining sockets at once. It dials them through
-the [hint dial window](beacon-implementation.md#referral-hints) of the referrer that sent the pass. The window starts
-at 16 dials and doubles with each round, so verifying the last peers takes
-about a second longer than learning their sockets.
+seconds and then learns the remaining sockets at once. Its hint dials draw
+on the [bucket for hint dials](beacon-implementation.md#referral-hints), which allows 64 in flight, so verifying
+the last peers takes about two seconds longer than learning their sockets.
 
 ### Simulated time to a complete Beacon peer list
 
 | Seeds contacted at startup | Time to discover all sockets (median) | Time to verify all ContactInfo records (median) | Time to verify all records (95th percentile) |
 | ---: | ---: | ---: | ---: |
-| 1 | 7.49 s | 8.70 s | 10.00 s |
-| 2 | 6.88 s | 8.08 s | 9.35 s |
-| 3 | 6.56 s | 7.75 s | 9.02 s |
-| 4 | 6.29 s | 7.49 s | 8.73 s |
+| 1 | 7.52 s | 9.40 s | 9.93 s |
+| 2 | 6.89 s | 8.80 s | 9.27 s |
+| 3 | 6.54 s | 8.46 s | 8.90 s |
+| 4 | 6.29 s | 8.21 s | 8.65 s |
 
 Each row covers 10,000 simulated joins. Run `cargo run --release --locked`
 from the repository root to reproduce the table with the default RNG seed of 42.
@@ -654,7 +651,7 @@ Each entry states a deliberate cost and what the design gets for it.
   keys multiplies each bound by the number of keys, and SIMD-0357 sets the
   price of a key.
 - **The mesh dials wherever a participant points.** Colluding identities can
-  point about [20 MB per second](beacon-limits.md#3-traffic-the-mesh-can-point-at-one-address) of dials at an address they do not own,
+  point about [19 MB per second](beacon-limits.md#3-traffic-the-mesh-can-point-at-one-address) of dials at an address they do not own,
   because a receiver cannot tell such a socket from an honest one before
   dialing.
 - **The full mesh grows with the roster.** Connections, keepalives, and
@@ -702,7 +699,7 @@ of the limits and of the QUIC implementation.
 - **The mesh can be pointed at one address.** No dial limit is keyed by the
   destination. Colluding identities can name one address in their hints and
   published sockets, and every validator then dials it. The address receives
-  at most about 20 MB per second, 164 Mbit/s, as the [limits chapter](beacon-limits.md#3-traffic-the-mesh-can-point-at-one-address) derives.
+  at most about 19 MB per second, 154 Mbit/s, as the [limits chapter](beacon-limits.md#3-traffic-the-mesh-can-point-at-one-address) derives.
   A limit for each destination prefix would lower it to about 5 MB per
   second. The design leaves it out, because colluding peers could use it to
   block honest dials into a prefix and it slows a join into a dense prefix.

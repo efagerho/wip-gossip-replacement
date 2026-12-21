@@ -28,9 +28,17 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     verify_ms: u32,
 
-    /// Hint dials the newcomer may have in flight for one referrer at the start. Each completed dial adds one.
-    #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u32).range(1..))]
-    hint_window: u32,
+    /// Capacity of the newcomer's bucket for hint dials. A dial holds a token until it authenticates its peer.
+    #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u32).range(1..))]
+    hint_burst: u32,
+
+    /// Time for the bucket for hint dials to gain one token, in milliseconds. It matters only with --attack.
+    #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..))]
+    hint_refill_ms: u32,
+
+    /// A referrer of dead sockets keeps every validator's bucket for hint dials empty.
+    #[arg(long)]
+    attack: bool,
 
     /// Independent joins to simulate per bootstrap node count.
     #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u32).range(1..))]
@@ -61,16 +69,20 @@ fn main() {
         tick_ms: args.tick_ms,
         rtt_ms: args.rtt_ms,
         verification_ms: args.verify_ms,
-        hint_window: args.hint_window as usize,
+        hint_burst: args.hint_burst as usize,
+        hint_refill_ms: args.hint_refill_ms,
+        attack: args.attack,
     };
     let mut rng = Mt64::new(args.rng_seed);
     println!(
-        "{} Beacon sockets, {} ms ticks, {} ms RTT, {} ms local processing per check, hint window {}, {} trials per seed count, RNG seed {}\n",
+        "{} Beacon sockets, {} ms ticks, {} ms RTT, {} ms local processing per check, hint burst {}, hint refill {} ms, attack {}, {} trials per seed count, RNG seed {}\n",
         args.validators,
         args.tick_ms,
         args.rtt_ms,
         args.verify_ms,
-        args.hint_window,
+        args.hint_burst,
+        args.hint_refill_ms,
+        args.attack,
         args.trials,
         args.rng_seed
     );

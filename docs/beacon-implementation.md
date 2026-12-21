@@ -36,9 +36,8 @@ the bucket is empty, keep the stored record, renew its lease, and hold the
 newest changed record. Apply it when the bucket refills.
 
 **Datagrams.** Charge every QUIC datagram on a connection to its datagram
-bucket. When the bucket is empty, close the connection. Treat the close as a
-violation only if the stack counts datagrams after decryption, as
-[section 2](#traffic-inside-a-connection) describes.
+bucket, as [section 2](#traffic-inside-a-connection) describes. When the bucket is empty, close the
+connection.
 
 ### Dials
 
@@ -73,8 +72,7 @@ stayed up for the reset time.
 
 **Waiting for the return dial.** If the peer has not dialed back within the
 wait for a return dial, counted from the first publication, close the
-outgoing connection and treat the dial as failed. Do not count the failure
-against a referrer.
+outgoing connection and treat the dial as failed.
 
 ### Referral hints
 
@@ -83,30 +81,31 @@ already verified, has a dial in flight, or failed recently. When `M` is zero,
 drop every hint.
 
 **Retries.** Remember a failed socket and drop hints for it until its retry
-time. Lengthen the period on each further failure, on the schedule for a
-failed hinted socket. When the record of failed sockets is full, forget the
-oldest first.
+time. The period is fixed and does not grow with further failures. When the
+record of failed sockets is full, forget the oldest first.
 
 **Queued candidates.** Bound the candidates queued for each referrer and in
 total. When the total is reached, evict from the referrer that holds the
-most. Take candidates for dialing from the referrers in turn. If several
-referrers list the same socket, queue it once.
+most. If several referrers list the same socket, queue it once.
 
-**Dial window for each referrer.** Limit the hint dials in flight for one
-referrer with a window.
+**Bucket for hint dials.** One bucket for the whole validator limits hint
+dials.
 
-- The window starts at the size in the [limits chapter](beacon-limits.md#2-size-limits).
-- Each dial that completes widens the window by one, up to `M`. A hint dial
-  completes when its handshake has authenticated a roster key. It does not
-  wait for the return dial.
-- Each dial that fails halves the window, down to one, and keeps its place in
-  the window for 60 seconds. A dial fails when it authenticates no roster
-  key.
+- A hint dial takes a token when it starts. Start none while the bucket is
+  empty.
+- A dial returns its token when its handshake authenticates a roster key. It
+  does not wait for the return dial. The key may be unexpected, already
+  connected, or the validator's own.
+- A dial that authenticates no roster key keeps its token.
 
-**Limits across the validator.** Bound the hint dials in flight. Once the
-failed hint dials of the past 60 seconds reach their limit, start no new hint
-dial until the count drops below it. Redials and dials to published sockets
-do not count toward either limit and are not paused.
+Redials and dials to published sockets take no token.
+
+**Choice of referrer.** Give each token to the referrer with the fewest hint
+dials in flight, among those with a queued candidate. Among equals, choose
+the one that was given a token least recently.
+
+**No penalties.** Keep no record of how a referrer's hints fared. A failed
+hint dial costs the validator a token and its referrer nothing.
 
 ### Handshakes
 
@@ -119,31 +118,21 @@ packet without a reply at the first step that fails.
    dial that presents a valid return token also counts as known, whatever its
    address. The token makes that one dial known and not its address. Every
    other source is **unknown**.
-3. **Check for a block or a ban.** Drop the packet if the source is unknown
-   and is blocked or banned. Never block or ban a known source.
-4. **Limit each source.** Count IPv4 sources by address and IPv6 sources by
-   /64, for limits, blocks, and bans alike.
-5. **Limit the pools.** Unknown sources share a small pool. Known sources use
+3. **Limit each source.** Count IPv4 sources by address and IPv6 sources by
+   /64.
+4. **Limit the pools.** Unknown sources share a small pool. Known sources use
    the rest of the total and are never displaced by unknown ones.
 
 **After the dialer's certificate arrives.** Look up its key in the stake roster
 before verifying its proof of possession, and close the connection without
 verifying if the key is absent.
 
-**Blocking a source.** If a handshake from an unknown source ends without
-authenticating a roster key, block that source. This covers a handshake that
-times out and a key that is not on the roster. Lengthen the block on each
-further failure, on the block schedule. When the block list is full, evict
-the block that expires soonest.
+**No blocks or bans.** A source whose handshake fails is not blocked. Its
+handshake bucket alone bounds it.
 
-**Banning a source.** If an unknown source presents a certificate and its
-proof of possession fails, ban that source. Lengthen the ban on each repeat,
-on the ban schedule. When the ban list is full, evict the ban that expires
-soonest.
-
-**State for each source.** Forget a source's block or ban entry when its
-doubling resets. Drop a source's handshake bucket once it is full again. When
-the state for unknown sources is full, evict the bucket closest to full.
+**State for each source.** Drop a source's handshake bucket once it is full
+again. When the state for unknown sources is full, evict the bucket closest
+to full.
 
 **Benchmark.** The values of the handshake limits are [open](beacon-limits.md#1-rate-limits). Measure the
 following on validator hardware, alongside the validator's normal load, with
@@ -297,10 +286,6 @@ defaults.
   not take a lock that other connections share. A stack that charges the
   bucket as each datagram arrives is better, because polling detects a flood
   only after the stack has processed it.
-- **Count after decryption if possible.** A count taken before decryption
-  includes forged datagrams, so it does not show that the peer sent them.
-  With such a count, an empty bucket closes the connection without a
-  violation.
 - **Key updates.** The stack must reject a key update from a peer that
   arrives before the previous one is complete, as QUIC requires.
 
@@ -309,8 +294,8 @@ datagram count in `udp_rx.datagrams` and takes only that connection's lock.
 Quinn increments the count before decryption, has no limit of its own on
 datagrams, and reports no count of key updates. It closes a connection with
 `KEY_UPDATE_ERROR` when a peer updates its keys again before Quinn has sent
-a packet under the new keys. Charging the bucket inside the stack, after
-decryption, needs a patch.
+a packet under the new keys. Charging the bucket inside the stack needs a
+patch.
 
 ## 3. Implementation traps
 
@@ -321,14 +306,10 @@ decryption, needs a patch.
   expected node key. Only a hint dial and a dial to a seed accept any roster
   key.
 - **A hint dial can reach the validator itself.** If a dial is answered with
-  the validator's own key, close it and do not count a failed hint.
+  the validator's own key, close it.
 - **A hint dial can reach an identity that is already connected.** Close the
-  new connection and keep the existing connection and record. Do not count
-  the hint against its referrer. Remember the socket as failed, so that it is
-  not dialed again before its retry time.
-- **One socket can answer with different keys.** A node that holds two roster
-  keys can present one key to the peers it dials and another to everyone
-  else. Do not count such a hint against its referrer either.
+  new connection and keep the existing connection and record. Remember the
+  socket as failed, so that it is not dialed again before its retry time.
 
 ### Decoding messages
 
@@ -356,46 +337,12 @@ decryption, needs a patch.
 - **No referral on connect.** Only the tick starts a pass. A new connection
   must not trigger one.
 
-### Penalising a referrer
+### Reconnecting after an error
 
-Keep two counts for each referrer and halve both every hour. Never set them
-to zero.
-
-- **Good hints.** A hint whose socket the validator has already verified, and
-  a hint whose dial reaches a roster identity. That holds also when the
-  identity is unexpected, already connected, or the validator itself.
-- **Bad hints.** A hint whose dial authenticates no roster key. Do not count
-  a socket that another referrer also listed in the past hour.
-
-A hint that is dropped before dialing for any other reason counts as neither.
-
-Penalise a referrer when its bad hints reach the threshold in the [limits chapter](beacon-limits.md#1-rate-limits)
-and outnumber its good hints. Drop a penalised referrer's hints on the
-suppression schedule. When the period ends, start the referrer's dial window
-at 1 and its count of bad hints at zero, and keep its good hints.
-
-### Reconnecting after a violation
-
-A violation is an error in what the peer itself sent on an authenticated
-connection. These are the violations.
-
-- A message that [protocol section 1](gossip-replacement-design.md#beacon-messages) says closes the connection: an unknown
-  tag, an invalid count, a size over the limit, the wrong direction, or any
-  message before the first publication.
-- A ContactInfo or SnapshotHashes record that breaks the rules of its wire
-  format.
-- A stream that the peer resets or finishes, and any stream beyond the one
-  it is allowed.
-- A key update before the previous one is complete.
-- An empty datagram bucket, if the stack counts datagrams after decryption.
-
-The following close a connection without a violation: a missed deadline, an
-idle timeout, a channel that ends in the middle of a message, and an empty
-bucket for accepted connections.
-
-After closing a connection for a violation, refuse that identity's incoming
-connections on the refusal schedule in the [limits chapter](beacon-limits.md#1-rate-limits). Close a refused
-connection as soon as the peer is authenticated.
+Close a connection when the peer breaks a rule of the protocol, and refuse
+nothing afterwards. The peer may dial again at once. Its bucket for accepted
+connections bounds how often, and a connection beyond the bucket is closed as
+soon as the peer is authenticated.
 
 ## 4. Open issues
 
@@ -413,9 +360,6 @@ of the protocol.
 
 ### Rules not yet written
 
-- **Hints that fail the socket checks.** They are dropped at no cost to the
-  referrer and do not count toward its penalty, although no honest referrer
-  sends them.
 - **Known sources.** The handshake limits do not say whether a known source
   matches by IP address alone or by address and port.
 - **Node key algorithm.** The algorithm of the node key, its code point in
@@ -424,10 +368,6 @@ of the protocol.
 
 ### Residual risks
 
-- **Blocks and bans on shared addresses.** A [block or a ban](#handshakes) covers every
-  host behind an unknown address. A host that shares an address with a
-  newcomer, or with a validator whose outgoing address differs from its
-  Beacon address, can keep that address blocked or banned.
 - **Seeds.** A newcomer's first contact with its seed carries no token and
   uses the seed's unknown pool.
 - **Datagram counting in Quinn.** A peer can flood a connection for one

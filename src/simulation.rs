@@ -7,11 +7,17 @@
 //! direct publication. A check finishes when both dials complete. A later
 //! hint can reveal a socket earlier while its original check stays in flight.
 //!
-//! The newcomer's hint dials pass a window for each referrer. The window starts
-//! at `hint_window` and widens by one whenever a dial authenticates its peer.
+//! The newcomer's hint dials draw on one bucket of `hint_burst` tokens. A dial
+//! takes a token when it starts and returns it when it authenticates its peer.
+//! Each token goes to the referrer with the fewest dials in flight.
+//!
+//! Without an attack every dial succeeds, so the bucket's refill plays no part.
+//! With `attack` set, a referrer that lists only dead sockets has emptied every
+//! validator's bucket and always has another hint queued. Its dials keep their
+//! tokens. A resident then waits for its next token before it dials the newcomer.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 use std::time::Duration;
 
 use rand_mt::Mt64;
@@ -21,8 +27,12 @@ pub struct Network {
     pub tick_ms: u32,
     pub rtt_ms: u32,
     pub verification_ms: u32,
-    // Hint dials the newcomer may have in flight for one referrer at the start.
-    pub hint_window: usize,
+    // Capacity of the newcomer's bucket for hint dials.
+    pub hint_burst: usize,
+    // Time for the bucket to gain one token.
+    pub hint_refill_ms: u32,
+    // A referrer of dead sockets keeps every validator's bucket empty.
+    pub attack: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -52,7 +62,15 @@ enum Event {
     FinishPass { recipient: usize },
     // A hint dial by the newcomer has authenticated its peer. The node is the referrer.
     DialDone,
+    // A hint dial by the newcomer to a dead socket has reached the handshake deadline.
+    DeadDialExpired,
+    // The newcomer's bucket gains a token.
+    Refill,
 }
+
+// The referrer of dead sockets. It sorts after every resident.
+const ATTACKER: usize = usize::MAX;
+const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 
 fn choose_recipient(sender: usize, node_count: usize, rng: &mut Mt64) -> usize {
     let index = uniform_below(rng, (node_count - 1) as u64) as usize;
@@ -62,16 +80,20 @@ fn choose_recipient(sender: usize, node_count: usize, rng: &mut Mt64) -> usize {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Check {
     Unknown,
-    // The newcomer holds a hint for the peer and waits for room in the dial window.
+    // The newcomer holds a hint for the peer and waits for a token.
     Queued,
     Started,
 }
 
 // The newcomer's hint dials for one referrer.
-struct DialWindow {
-    size: usize,
+#[derive(Default)]
+struct Referrer {
     in_flight: usize,
+    // The count of dials started when this referrer last got a token.
+    last_served: u64,
     queue: VecDeque<usize>,
+    // The referrer always has another hint, and each one names a dead socket.
+    endless: bool,
 }
 
 struct Checks {
@@ -118,8 +140,8 @@ impl Network {
         let first_dial_time = rtt + return_dial_time;
         let check_time =
             Duration::from_millis(self.verification_ms.into()) + first_dial_time + return_dial_time;
-        // A hint dial widens its referrer's window once the dialer has authenticated
-        // the peer, which is when the accepting side's handshake flight arrives.
+        // A hint dial returns its token once the dialer has authenticated the peer,
+        // which is when the accepting side's handshake flight arrives.
         let hint_dial_done = rtt * 2;
         let tick_ns = u64::from(self.tick_ms) * 1_000_000;
         let tick = Duration::from_nanos(tick_ns);
@@ -143,7 +165,20 @@ impl Network {
             socket_known: vec![Duration::MAX; residents],
             last_verified: Duration::ZERO,
         };
-        let mut windows: HashMap<usize, DialWindow> = HashMap::new();
+        let mut referrers: BTreeMap<usize, Referrer> = BTreeMap::new();
+        let refill_ns = u64::from(self.hint_refill_ms) * 1_000_000;
+        let refill = Duration::from_nanos(refill_ns);
+        let mut tokens = if self.attack { 0 } else { self.hint_burst };
+        let mut dials_started = 0u64;
+        if self.attack {
+            referrers.insert(
+                ATTACKER,
+                Referrer {
+                    endless: true,
+                    ..Referrer::default()
+                },
+            );
+        }
         let mut events = BinaryHeap::with_capacity(residents);
         let first_delivery = |ready: Duration, sender: usize, rng: &mut Mt64| {
             let at = ready + Duration::from_nanos(uniform_below(rng, tick_ns)) + one_way;
@@ -167,9 +202,14 @@ impl Network {
                 seed_pool.swap(index, pick);
             }
             let seed = seed_pool[index];
-            // Seeds are configured, so their dials do not pass a hint window.
+            // Seeds are configured, so their dials take no token.
             checks.start(seed, Duration::ZERO, check_time);
             events.push(first_delivery(check_time, seed, rng));
+        }
+
+        if self.attack {
+            let first = Duration::from_nanos(uniform_below(rng, refill_ns.max(1)));
+            events.push(Reverse((first, ATTACKER, Event::Refill)));
         }
 
         // The time by which the newcomer knows every socket, once every check has started.
@@ -185,19 +225,23 @@ impl Network {
                 }
             }
 
-            // The referrer whose window may have room for another dial.
-            let mut referrer = None;
             match event {
                 Event::DialDone => {
-                    let window = windows.get_mut(&node).unwrap();
-                    window.in_flight -= 1;
-                    window.size = window.size.saturating_add(1);
-                    referrer = Some(node);
+                    referrers.get_mut(&node).unwrap().in_flight -= 1;
+                    tokens += 1;
+                }
+                Event::DeadDialExpired => {
+                    referrers.get_mut(&node).unwrap().in_flight -= 1;
+                }
+                Event::Refill => {
+                    tokens = (tokens + 1).min(self.hint_burst);
+                    events.push(Reverse((now + refill, node, Event::Refill)));
                 }
                 Event::StartPass | Event::FinishPass { .. } => {
                     let (recipient, first) = match event {
                         Event::FinishPass { recipient } => (recipient, false),
-                        _ => (choose_recipient(node, self.validators, rng), true),
+                        Event::StartPass => (choose_recipient(node, self.validators, rng), true),
+                        _ => unreachable!(),
                     };
                     let next = if split && first {
                         Event::FinishPass { recipient }
@@ -214,49 +258,68 @@ impl Network {
                             (true, true) => 0..first_chunk_residents,
                             (true, false) => first_chunk_residents..residents,
                         };
-                        let window = windows.entry(node).or_insert_with(|| DialWindow {
-                            size: self.hint_window,
-                            in_flight: 0,
-                            queue: VecDeque::new(),
-                        });
+                        let referrer = referrers.entry(node).or_default();
                         for peer in chunk {
                             checks.socket_known[peer] = checks.socket_known[peer].min(now);
                             if checks.state[peer] == Check::Unknown {
                                 checks.state[peer] = Check::Queued;
-                                window.queue.push_back(peer);
+                                referrer.queue.push_back(peer);
                             }
                         }
                         all_sockets = None;
-                        referrer = Some(node);
                     } else if first == newcomer_in_first
                         && checks.state[recipient] != Check::Started
                     {
                         // Only the chunk containing the newcomer's key can trigger this
                         // dial. The resident dials the newcomer, which then needs no hint
                         // dial of its own for this peer.
-                        let verified = now + check_time;
+                        // Under attack the resident's bucket is empty, and its dial
+                        // waits for the next token.
+                        let wait = if self.attack {
+                            Duration::from_nanos(uniform_below(rng, refill_ns.max(1)))
+                        } else {
+                            Duration::ZERO
+                        };
+                        let verified = now + wait + check_time;
                         checks.start(recipient, verified - return_dial_time, verified);
                         events.push(first_delivery(verified, recipient, rng));
                     }
                 }
             }
 
-            if let Some(referrer) = referrer {
-                let window = windows.get_mut(&referrer).unwrap();
-                while window.in_flight < window.size {
-                    let Some(peer) = window.queue.pop_front() else {
-                        break;
-                    };
-                    // A resident may have dialed the newcomer while its hint was queued.
-                    if checks.state[peer] != Check::Queued {
-                        continue;
-                    }
-                    let verified = now + check_time;
-                    checks.start(peer, now, verified);
-                    window.in_flight += 1;
-                    events.push(Reverse((now + hint_dial_done, referrer, Event::DialDone)));
-                    events.push(first_delivery(verified, peer, rng));
+            // Spend the tokens. Each one goes to the referrer with the fewest dials in
+            // flight, and among those to the one served least recently.
+            while tokens > 0 {
+                let Some((&id, referrer)) = referrers
+                    .iter_mut()
+                    .filter(|(_, referrer)| referrer.endless || !referrer.queue.is_empty())
+                    .min_by_key(|(_, referrer)| (referrer.in_flight, referrer.last_served))
+                else {
+                    break;
+                };
+                if referrer.endless {
+                    // The dial fails and keeps its token.
+                    tokens -= 1;
+                    dials_started += 1;
+                    referrer.in_flight += 1;
+                    referrer.last_served = dials_started;
+                    let expired = now + HANDSHAKE_DEADLINE;
+                    events.push(Reverse((expired, id, Event::DeadDialExpired)));
+                    continue;
                 }
+                let peer = referrer.queue.pop_front().unwrap();
+                // A resident may have dialed the newcomer while its hint was queued.
+                if checks.state[peer] != Check::Queued {
+                    continue;
+                }
+                tokens -= 1;
+                dials_started += 1;
+                referrer.in_flight += 1;
+                referrer.last_served = dials_started;
+                let verified = now + check_time;
+                checks.start(peer, now, verified);
+                events.push(Reverse((now + hint_dial_done, id, Event::DialDone)));
+                events.push(first_delivery(verified, peer, rng));
             }
         }
         unreachable!("each seed starts a periodic referral timer")
@@ -303,7 +366,9 @@ mod tests {
             tick_ms: 250,
             rtt_ms: 100,
             verification_ms: 0,
-            hint_window: 16,
+            hint_burst: 256,
+            hint_refill_ms: 1_000,
+            attack: false,
         };
         let join = network.cold_join(3, &mut Mt64::new(1));
         assert_eq!(join.all_sockets, Duration::ZERO);
@@ -317,7 +382,9 @@ mod tests {
             tick_ms: 250,
             rtt_ms: 0,
             verification_ms: 500,
-            hint_window: 16,
+            hint_burst: 256,
+            hint_refill_ms: 1_000,
+            attack: false,
         };
         // The seed's first referral goes directly to the newcomer.
         let join = network.cold_join(1, &mut Mt64::new(0));
@@ -353,7 +420,9 @@ mod tests {
             tick_ms: 250,
             rtt_ms: 0,
             verification_ms: 500,
-            hint_window: 16,
+            hint_burst: 256,
+            hint_refill_ms: 1_000,
+            attack: false,
         };
         // With three sockets per message, this seed chooses the newcomer for
         // its first pass. No other resident finishes verification before its tail.
@@ -373,7 +442,9 @@ mod tests {
             tick_ms: 250,
             rtt_ms: 0,
             verification_ms: 500,
-            hint_window: 16,
+            hint_burst: 256,
+            hint_refill_ms: 1_000,
+            attack: false,
         };
         // The newcomer sorts last. The first three entries cover every resident.
         let join = network.simulate_join(1, 3, &mut Mt64::new(4));
@@ -389,7 +460,9 @@ mod tests {
             tick_ms: 250,
             rtt_ms: 0,
             verification_ms: 500,
-            hint_window: 16,
+            hint_burst: 256,
+            hint_refill_ms: 1_000,
+            attack: false,
         };
         // The seed's first pass goes to the other resident. Only its tail
         // contains the newcomer's key. The next pass goes to the newcomer.
@@ -406,7 +479,9 @@ mod tests {
             tick_ms: 250,
             rtt_ms: 100,
             verification_ms: 0,
-            hint_window: 16,
+            hint_burst: 256,
+            hint_refill_ms: 1_000,
+            attack: false,
         };
         // The seed refers the newcomer to the other resident, then sends the
         // newcomer its full Beacon socket list one tick into the resident's 400 ms exchange.
@@ -424,7 +499,9 @@ mod tests {
             tick_ms: 250,
             rtt_ms: 40,
             verification_ms: 0,
-            hint_window: 16,
+            hint_burst: 256,
+            hint_refill_ms: 1_000,
+            attack: false,
         };
         // The seed refers the newcomer to the only remaining resident.
         // Its first publication takes 2.5 RTT. The return publication takes 1.5 RTT
@@ -437,16 +514,18 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_hint_window_delays_verification_only() {
+    fn a_small_hint_burst_delays_verification_only() {
         let wide = Network {
             validators: 200,
             tick_ms: 250,
             rtt_ms: 100,
             verification_ms: 0,
-            hint_window: usize::MAX,
+            hint_burst: usize::MAX,
+            hint_refill_ms: 1_000,
+            attack: false,
         };
         let narrow = Network {
-            hint_window: 1,
+            hint_burst: 1,
             ..wide
         };
         let mut slower = 0;
@@ -462,13 +541,43 @@ mod tests {
     }
 
     #[test]
+    fn an_attack_on_the_hint_bucket_slows_the_join_with_the_refill() {
+        let calm = Network {
+            validators: 200,
+            tick_ms: 250,
+            rtt_ms: 100,
+            verification_ms: 0,
+            hint_burst: 256,
+            hint_refill_ms: 1_000,
+            attack: false,
+        };
+        let fast = Network {
+            attack: true,
+            ..calm
+        };
+        let slow = Network {
+            hint_refill_ms: 8_000,
+            ..fast
+        };
+        let total = |network: &Network| -> Duration {
+            (0..20)
+                .map(|seed| network.cold_join(1, &mut Mt64::new(seed)).all_verified)
+                .sum()
+        };
+        assert!(total(&calm) < total(&fast));
+        assert!(total(&fast) < total(&slow));
+    }
+
+    #[test]
     fn zero_network_and_processing_delay_make_hints_immediately_usable() {
         let network = Network {
             validators: 50,
             tick_ms: 125,
             rtt_ms: 0,
             verification_ms: 0,
-            hint_window: 16,
+            hint_burst: 256,
+            hint_refill_ms: 1_000,
+            attack: false,
         };
         let mut rng = Mt64::new(42);
         for _ in 0..100 {
