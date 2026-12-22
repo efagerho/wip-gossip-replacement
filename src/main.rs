@@ -32,17 +32,17 @@ struct Args {
     #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u32).range(1..))]
     hint_burst: u32,
 
-    /// Time for the bucket for hint dials to gain one token while its validator has verified no stake, in milliseconds. It matters only with --attack.
+    /// Time for a bucket for hint dials to gain one token, in milliseconds. It matters only with --attack.
     #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..))]
     hint_refill_ms: u32,
-
-    /// Longest time for a bucket for hint dials to gain one token, in milliseconds. A settled validator refills at this rate.
-    #[arg(long, default_value_t = 60000, value_parser = clap::value_parser!(u32).range(1..))]
-    settled_refill_ms: u32,
 
     /// A referrer of dead sockets keeps every validator's bucket for hint dials empty.
     #[arg(long)]
     attack: bool,
+
+    /// Residents out of 1,000 that hold enough stake for their hints to count. Seeds always qualify.
+    #[arg(long, default_value_t = 900, value_parser = clap::value_parser!(u32).range(1..=1000))]
+    referrers_per_mille: u32,
 
     /// Independent joins to simulate per bootstrap node count.
     #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u32).range(1..))]
@@ -75,20 +75,20 @@ fn main() {
         verification_ms: args.verify_ms,
         hint_burst: args.hint_burst as usize,
         hint_refill_ms: args.hint_refill_ms,
-        settled_refill_ms: args.settled_refill_ms,
         attack: args.attack,
+        referrers_per_mille: args.referrers_per_mille,
     };
     let mut rng = Mt64::new(args.rng_seed);
     println!(
-        "{} Beacon sockets, {} ms ticks, {} ms RTT, {} ms local processing per check, hint burst {}, hint refill {} ms to {} ms, attack {}, {} trials per seed count, RNG seed {}\n",
+        "{} Beacon sockets, {} ms ticks, {} ms RTT, {} ms local processing per check, hint burst {}, hint refill {} ms, attack {}, {} referrers per 1,000, {} trials per seed count, RNG seed {}\n",
         args.validators,
         args.tick_ms,
         args.rtt_ms,
         args.verify_ms,
         args.hint_burst,
         args.hint_refill_ms,
-        args.settled_refill_ms,
         args.attack,
+        args.referrers_per_mille,
         args.trials,
         args.rng_seed
     );

@@ -91,11 +91,17 @@ outgoing connection and treat the dial as failed.
 
 ### Referral hints
 
+**Stake of a referrer.** Drop every hint from a referrer that holds less than
+the configured stake. Make the stake a setting of the validator, with a
+default of 10,000 SOL. Take the stake from the roster, and count a backup
+with the stake of its primary. Still read the referral message and charge it
+to the peer's read budget.
+
 **Filter before queueing.** Drop a hint whose socket is the validator's own, is
 already verified, or has a dial in flight. When `M` is zero, drop every hint.
 
-**One dial per hint.** Dial a hinted socket once. Keep no memory of a dial
-that failed, and dial the socket again only when a later referral lists it.
+**One dial per hint.** Dial a hinted socket once, and dial it again only
+when a later referral lists it.
 
 **Queued candidates.** Bound the candidates queued for each referrer and in
 total.
@@ -122,21 +128,7 @@ dials.
 - Every other dial keeps its token. That covers a dial that authenticates no
   roster key, one that an already connected identity answers, and one that
   the validator's own key answers.
-
-The refill rate and the capacity depend on stake.
-
-- Add up the stake of every roster identity that the validator has no
-  verified connection to, and divide by the total roster stake. Call the
-  result the missing share. A backup has no stake of its own and adds
-  nothing.
-- Refill at the full rate multiplied by the missing share.
-- Never refill slower than the lowest rate.
-- Set the capacity to the full capacity multiplied by the missing share,
-  rounded up, and never below the lowest capacity. A dial in flight holds a
-  token, so count it toward the capacity. When the capacity shrinks, discard
-  the tokens above it.
-- Work out the missing share again when a connection is verified or lost,
-  and when the roster changes.
+- A dial in flight holds a token, so count it toward the capacity.
 
 Redials and dials to published sockets take no token.
 
@@ -144,9 +136,6 @@ Redials and dials to published sockets take no token.
 have a hint waiting. Dial the hint of the referrer that has the fewest hint
 dials in flight. If several have equally few, pick the one that has waited
 longest since its last dial.
-
-**No penalties.** Keep no record of how a referrer's hints fared. A failed
-hint dial costs the validator a token and its referrer nothing.
 
 ### Handshakes
 
@@ -168,9 +157,6 @@ packet without a reply at the first step that fails.
 **After the dialer's certificate arrives.** Look up its key in the stake roster
 before verifying its proof of possession, and close the connection without
 verifying if the key is absent.
-
-**No blocks or bans.** A source whose handshake fails is not blocked. Its
-handshake bucket alone bounds it.
 
 **State for each source.** Drop a source's handshake bucket once it is full
 again. When the state for unknown sources is full, evict the bucket closest
@@ -232,9 +218,6 @@ Both sides verify the proof against the key in the certificate, then check
 that the key is on the stake roster. A custom certificate verifier must not
 skip either check. A dialer that expects a particular identity requires that
 identity's key.
-
-Beacon sets no size limit of its own on handshake messages. The limits of the
-TLS handshake apply.
 
 ### Handshake size
 
@@ -351,7 +334,7 @@ patch.
   the validator's own key, close it.
 - **A hint dial can reach an identity that is already connected.** Close the
   new connection and keep the existing connection and record. The dial keeps
-  its token, and the socket is not remembered.
+  its token.
 
 ### Decoding messages
 
@@ -376,13 +359,12 @@ patch.
 - **A stalled recipient.** Do not wait for a recipient beyond the ticks that
   [protocol section 4](gossip-replacement-design.md#4-referral) allows. Its unsent message keeps it out of the choice of
   recipient until the message drains.
-- **No referral on connect.** Only the tick starts a pass. A new connection
-  must not trigger one.
+- **Start of a pass.** Only the tick starts a pass.
 
 ### Reconnecting after an error
 
-Close a connection when the peer breaks a rule of the protocol, and refuse
-nothing afterwards. The peer may dial again at once. Its bucket for accepted
+Close a connection when the peer breaks a rule of the protocol. The peer
+may dial again at once. Its bucket for accepted
 connections bounds how often, and a connection beyond the bucket is closed as
 soon as the peer is authenticated.
 

@@ -103,16 +103,20 @@ knows which peer is dialing.
 
 | Token bucket | Capacity | Refill rate | Time to fill | Status | Section |
 | --- | ---: | ---: | ---: | --- | --- |
-| Initials without a token admitted | Not set | Not set | Not set | Open | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
+| Initials without a token admitted | Not set | About 50% of the Initial load the QUIC library can handle | Not set | Open | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 | Closes for an invalid token | 1 close | Not set | Not set | Open | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 | Stateless resets | 1 reset | Not set | Not set | Open | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 | Version Negotiation replies | Not set | Not set | Not set | Open | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 | Handshakes for all unknown sources | Not set | Not set | Not set | Open | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
 | Handshakes for all sources | Not set | At least 500 per second | Not set | Open | [Implementation 1](beacon-implementation.md#1-enforcing-the-limits) |
-| Hint dials | Between 2 and 64 dials | Between 1 dial per minute and 1 dial per second | 64 s to 2 minutes | Chosen | [Implementation 1](beacon-implementation.md#referral-hints) |
+| Hint dials | 64 dials | 1 dial per second | 64 s | Chosen | [Implementation 1](beacon-implementation.md#referral-hints) |
 
-- **Initials without a token.** Open until the benchmark. Each admitted
-  packet costs one derivation of Initial keys and one Retry.
+- **Initials without a token.** The rate is expected to be about 50% of the
+  load of Initial packets that the QUIC library can handle. The benchmark
+  gives that load, so the value is open until then. Each admitted packet
+  costs one derivation of Initial keys and one Retry. At this rate a flood
+  that uses up the budget is close to one that overloads the validator
+  anyway.
 - **Closes, resets, and Version Negotiation.** Open.
 - **Handshakes for all unknown sources.** Open until the benchmark. It must
   be a small share of the total.
@@ -124,31 +128,13 @@ knows which peer is dialing.
   token back if it reaches a roster identity that the validator was not yet
   connected to. Every other dial uses up a token, whether nothing answers or
   an identity that is already connected does.
-  - *Refill rate.* The rate depends on how much of the stake the validator
-    is connected to. A validator connected to none of the stake refills at 1
-    dial per second. A validator connected to half of it refills at 1 dial
-    per 2 seconds, and so on. A validator that is joining needs many hint
-    dials and gets the fast rate. A validator in normal operation needs few
-    and gets a slow rate.
-  - *Why stake and not the number of identities.* Registering an identity
-    costs almost nothing. An attacker could register many and leave them
-    offline to make validators dial faster. Those identities hold almost no
-    stake, so they do not change the rate.
-  - *Lowest rate.* The rate never drops below 1 dial per minute. A validator
-    connected to all the stake can then still reach a backup or a small
-    validator. The cost shows when an attacker keeps every bucket empty: the
-    [simulated join](gossip-replacement-design.md#6-cold-discovery) then takes a median of 111 s. A lowest rate of 1 dial
-    per 15 seconds would give 44 s.
-  - *Capacity.* The capacity follows the same rule as the refill rate. A
-    validator connected to none of the stake can have 64 hint dials in
-    flight, one connected to half of it 32, and so on, down to 2. The
-    capacity is also the largest [burst](#3-traffic-the-mesh-can-point-at-one-address) of failed dials, so a validator
-    in normal operation cannot be made to send a large burst.
-  - *Cost of the shrinking capacity.* A joining validator dials more slowly
-    as it connects to more of the stake. The [simulated join](gossip-replacement-design.md#6-cold-discovery) takes a
-    median of 11.04 s. With a fixed capacity of 64 it took 9.40 s, and with a
-    capacity of 2 throughout it takes 11.25 s, because most residents dial the
-    newcomer themselves.
+  - *Refill rate.* 1 dial per second. This sets the [sustained traffic](#3-traffic-the-mesh-can-point-at-one-address)
+    that hints can point at one address. When an attacker keeps every bucket
+    empty, the [simulated join](gossip-replacement-design.md#6-cold-discovery) takes a median of 15.25 s.
+  - *Capacity.* 64 dials, counting the dials in flight. A joining validator
+    needs many hint dials at once. The simulated join takes a median of
+    9.91 s with 64 and 9.00 s with 256. The capacity is also the largest
+    [burst](#3-traffic-the-mesh-can-point-at-one-address) of failed dials.
 
 No limit covers the bytes read from all peers together. With 3,999 peers
 the two read budgets allow at most 31,992 bytes of direct messages and
@@ -159,9 +145,16 @@ the two read budgets allow at most 31,992 bytes of direct messages and
 | Other limit | Value | Status | Section |
 | --- | --- | --- | --- |
 | Age of a Retry token it accepts | At most 10 s | Chosen | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
+| Stake a referrer needs for its hints to count | 10,000 SOL by default, configurable per validator | Chosen | [Protocol 4](gossip-replacement-design.md#4-referral) |
 | Age of a return token it accepts | At most 1 hour, accepted once | Chosen | [Protocol 1](gossip-replacement-design.md#1-building-and-maintaining-the-validator-mesh) |
 | Rotation of the token keys | Every hour, and the previous key stays valid | Derived | [Implementation 2](beacon-implementation.md#2-quic-implementation) |
 
+- **Stake of a referrer.** The default is 10,000 SOL, and each validator
+  can configure its own value. On mainnet 622 of 687 validators hold at least
+  10,000 SOL, 91% of them with 99.98% of the stake, so few honest validators
+  lose their voice. An attacker needs that stake for every identity that
+  sends hints. The [simulated join](gossip-replacement-design.md#6-cold-discovery) takes 9.91 s with 90% of the
+  residents as referrers and 9.39 s with all of them.
 - **Token ages.** A Retry token must outlive one round trip. One hour for a
   return token covers the early redials after both connections are lost.
 - **Rotation of the token keys.** A validator accepts tokens made with its
@@ -262,26 +255,16 @@ The figures assume 3,999 validators, all dialing the same address.
 
 ### Hints
 
-A peer sends hints that name the address. Each validator dials as fast as its
-bucket for hint dials refills.
+A peer with enough stake to be a referrer sends hints that name the
+address. Each validator dials as fast as its bucket for hint dials refills.
 
 | Case | One validator sends | The address receives |
 | --- | ---: | ---: |
-| Normal operation: validators are connected to all the stake | 1 dial per minute, 40 bytes per second | 160 KB per second |
-| Worst case: every validator has lost all its peers | 1 dial per second, 2,400 bytes per second | 9.6 MB per second |
-| One-off burst in normal operation | 2 dials, 4,800 bytes | 19.2 MB |
-| One-off burst in the worst case | 64 dials, 153,600 bytes | 614 MB |
+| Sustained | 1 dial per second, 2,400 bytes per second | 9.6 MB per second |
+| One-off burst | 64 dials, 153,600 bytes | 614 MB |
 
 More attackers do not raise these figures, because all hints share one bucket
-at each validator. In normal operation a validator needs 2 minutes to refill
-an empty bucket.
-
-### Published sockets
-
-A peer cannot point dials at another address by publishing it. A record
-carries only a Beacon port, and a validator dials that port at the address
-the peer's own connection came from. The peer has proven that it receives
-packets there.
+at each validator. A validator needs 64 s to refill an empty bucket.
 
 ### Redials
 
@@ -329,15 +312,13 @@ validators. Such an attacker can already drop or delay any packet.
 - **Point the mesh at one address.** No limit counts the dials that go to
   one address, and a hint can name any address. [Section 3](#3-traffic-the-mesh-can-point-at-one-address) gives the
   traffic that results.
-- **Slow down hint dials.** An attacker can send hints that always fail and
+- **Slow down hint dials.** An attacker with enough stake to be a referrer
+  can send hints that always fail and
   so keep a validator's bucket for hint dials empty. The validator then
-  makes one hint dial per minute in normal operation. Honest hints still get
+  makes one hint dial per second. Honest hints still get
   the next token, because of the [choice of referrer](beacon-implementation.md#referral-hints). A newcomer's join
-  takes about 111 s under this attack, against 11 s without it. Redials and
+  takes about 15 s under this attack, against 10 s without it. Redials and
   dials to published sockets are not affected.
-- **Speed up hint dials by taking stake offline.** Every validator refills
-  its bucket faster when more stake is offline. An attacker would have to
-  own that stake.
 - **Misbehave without being cut off.** A peer that sends only bad hints,
   breaks the message rules, or fails its handshakes keeps its connection
   rights. Only the rate limits hold it back.

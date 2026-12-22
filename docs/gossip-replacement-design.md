@@ -323,7 +323,7 @@ key of the record's owner, and reports the result to Beacon.
 
 A module reports only a completed handshake, because a dial that times out
 says nothing about who controls the address. After a mismatch, Beacon does
-the following and nothing more.
+the following.
 
 - **Withhold the socket.** Stop handing out the mismatched service socket to
   any module. The owner's other services and its Beacon connection are not
@@ -445,6 +445,21 @@ Each socket in a referral message is a **hint**. It is unverified until the
 receiver has dialed it. The peer that sent the hint is its **referrer**, and a
 dial to a hinted socket is a **hint dial**.
 
+**Stake of a referrer.** A validator acts on hints only from referrers that
+hold at least a set amount of stake. The default is 10,000 SOL, and each
+validator can configure its own value. It reads
+and drops the referral messages of every other peer. A backup counts with
+the stake of its primary.
+
+- A hint can make a validator dial an address, so sending hints that count
+  should not be nearly free. A roster key alone can be.
+- Operators can raise the value in response to abuse without a change to
+  the protocol.
+- Every validator still sends referral passes, because it cannot know the
+  setting of its peers.
+- A seed must hold that stake. A newcomer acts on its seed's passes, and the
+  residents act on the seed's hint for the newcomer.
+
 ```rust,ignore
 #[derive(SchemaWrite, SchemaRead)]
 struct Referral {
@@ -510,11 +525,11 @@ key, arrives from the address A dialed, and carries a live ContactInfo with
 the port A dialed.
 
 A dials a hinted socket once and does not retransmit its first packets. If
-the dial fails, A keeps no record of it and dials the socket again only when
-a later referral lists it.
+the dial fails, A dials the socket again only when a later referral lists
+it.
 
-Hint dials pass the [dial limits](beacon-implementation.md#dials) and the [hint limits](beacon-implementation.md#referral-hints). A validator
-keeps no record of how a referrer's hints fared and applies no penalty.
+Hint dials pass the [dial limits](beacon-implementation.md#dials) and the [hint limits](beacon-implementation.md#referral-hints). A failed
+hint dial has no consequence for its referrer.
 
 <details>
 <summary>Example of forwarding a peer's socket after verification</summary>
@@ -646,18 +661,21 @@ dialed.
 
 The newcomer therefore sees a growing stream of incoming dials for about 7
 seconds and then learns the remaining sockets at once. Its hint dials draw
-on the [bucket for hint dials](beacon-implementation.md#referral-hints), which allows 64 in flight at first and fewer
-as the newcomer connects to more of the stake. Verifying the last peers
-therefore takes about 3.5 seconds longer than learning their sockets.
+on the [bucket for hint dials](beacon-implementation.md#referral-hints), which allows 64 in flight. Verifying the last peers
+therefore takes about 2 seconds longer than learning their sockets.
+
+The simulation gives 90% of the residents enough stake to be referrers,
+which is the share on mainnet for the default of 10,000 SOL. Every seed is
+one of them.
 
 ### Simulated time to a complete Beacon peer list
 
 | Seeds contacted at startup | Time to discover all sockets (median) | Time to verify all ContactInfo records (median) | Time to verify all records (95th percentile) |
 | ---: | ---: | ---: | ---: |
-| 1 | 7.50 s | 11.04 s | 11.51 s |
-| 2 | 6.89 s | 10.45 s | 10.85 s |
-| 3 | 6.53 s | 10.10 s | 10.48 s |
-| 4 | 6.29 s | 9.86 s | 10.24 s |
+| 1 | 7.92 s | 9.91 s | 10.70 s |
+| 2 | 7.25 s | 9.27 s | 9.89 s |
+| 3 | 6.93 s | 8.91 s | 9.49 s |
+| 4 | 6.61 s | 8.63 s | 9.20 s |
 
 Each row covers 10,000 simulated joins. Run `cargo run --release --locked`
 from the repository root to reproduce the table with the default RNG seed of 42.
@@ -672,9 +690,11 @@ Each entry states a deliberate cost and what the design gets for it.
 - **Only staked nodes and their backups participate.** An unstaked node
   learns nothing from Beacon, and in return the roster bounds every
   validator's state and every sender has a stake cost.
-- **Every participant is a full participant.** An attacker with many roster
-  keys multiplies each bound by the number of keys, and SIMD-0357 sets the
-  price of a key.
+- **Every participant is a full participant, except as a referrer.** An
+  attacker with many roster keys multiplies each bound by the number of keys,
+  and a roster key can cost very little. Hints are the exception: they count
+  only from referrers with enough stake, so a validator with little stake is
+  discovered like any other but cannot refer others.
 - **The mesh dials wherever a participant points.** Colluding identities can
   point dials at an address they do not own, because a receiver cannot tell
   such a socket from an honest one before dialing. The [limits chapter](beacon-limits.md#3-traffic-the-mesh-can-point-at-one-address)
@@ -717,7 +737,7 @@ of the limits and of the QUIC implementation.
   target can change and does not stop the redirection. [Section 2](#service-sockets-used-by-other-modules) covers the
   services that run over QUIC.
 - **Reflected dials can reach other services.** The [socket checks](beacon-implementation.md#dials) refuse only another identity's Beacon socket. A hint can name another service of a validator, and a published Beacon port can name another service at the publisher's own address. ALPN lets that service reject the handshake cheaply, but the attempt still uses any handshake budget that the service applies before TLS.
-- **The mesh can be pointed at one address.** A validator can broadcast a hint  to all validators pointing at some victim node. This will draw connection attempts at the victim node. With PQC e.g. QUIC initial packets are more than 1KB each and can generate significant bandwidth. Through rate limits, the amount of traffic is currently limited to 160KB per second in a converged cluster. 
+- **The mesh can be pointed at one address.** A validator can broadcast a hint  to all validators pointing at some victim node. This will draw connection attempts at the victim node. With PQC e.g. QUIC initial packets are more than 1KB each and can generate significant bandwidth. Through rate limits, the amount of traffic is currently limited to 9.6MB per second, and only a validator with enough stake to be a referrer can cause it. 
 
 None of these attacks is new, and none is the cheapest of its kind.
 
