@@ -43,11 +43,14 @@ sections give the details, the [limits chapter](beacon-limits.md) gives the limi
    fixed interval, and at once when the record changes. A record that is not
    renewed expires, so a validator that stops drops out of its peers' lists.
 6. **Snapshot update.** A validator that produces snapshots sends its
-   SnapshotHashes to every peer on every second change of the record. A bootstrapping
-   validator uses these records to choose a snapshot.
+   SnapshotHashes to every peer on every second change of the record. A bootstrapping validator uses these records to choose a snapshot.
 7. **Redial.** A validator keeps dialing the last verified socket of every
    roster identity it has lost. One successful redial reconnects the two
    sides of a partition, and referrals restore the rest.
+
+The animation shows steps 1 to 4 as a newcomer A joins through its seed B.
+
+![A looping animation of newcomer A joining through its seed B. A connects to B and sends its ContactInfo, and B connects back and sends its own. B sends C a referral that lists A's Beacon socket. C connects to A and sends its ContactInfo, and A connects back to C and sends its own. B and C then send referrals to D and E, which connect to A and send their ContactInfo. A connects back to D and E and sends them its ContactInfo.](images/beacon-join-animation.svg)
 
 ## 1. Building and maintaining the validator mesh
 
@@ -754,7 +757,6 @@ None of these attacks is new, and none is the cheapest of its kind.
   reports in [section 2](#service-sockets-used-by-other-modules) will cover every service.
 
 ### Rules not yet written
-
 
 - **Several vote accounts for one identity.** No rule says which node key
   authenticates a node identity that has more than one vote account.

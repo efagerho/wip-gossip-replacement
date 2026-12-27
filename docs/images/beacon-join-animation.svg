@@ -1,0 +1,166 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="472" viewBox="0 0 720 472" role="img" aria-labelledby="title desc">
+  <title id="title">A newcomer joins the Beacon cluster through its seed</title>
+  <desc id="desc">A looping animation in eight steps. 1. A connects to its seed B and sends its ContactInfo. 2. B connects back to A and sends its ContactInfo. 3. B sends C a referral that lists A’s Beacon socket. 4. C connects to A and sends its ContactInfo. 5. A connects back to C and sends its ContactInfo. 6. B and C send referrals to D and E. 7. D and E connect to A and send their ContactInfo. 8. A connects back to D and E and sends its ContactInfo.</desc>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #172033; text-anchor: middle; }
+    .name { font-size: 19px; font-weight: 650; }
+    .label { font-size: 16px; }
+    .detail { font-size: 14px; fill: #475569; }
+    .key { text-anchor: start; }
+    .line { fill: none; stroke-width: 2; stroke-linejoin: round; }
+    .conn { stroke-linecap: round; stroke-dasharray: 1 2; }
+    .out { stroke: #2563eb; } .in { stroke: #047857; } .ref { stroke: #7c3aed; }
+    .dash { stroke-dasharray: 5 4; }
+    .tok text { font-size: 12.5px; font-weight: 600; fill: #fff; }
+    .dot { fill: #cbd5e1; } .on { fill: #172033; }
+    .cap, .tok, .on, .dot { opacity: 0; }
+
+    /* One loop is eight steps of 11% each and a pause on the finished
+       picture. A step draws its connection, moves its message, and shows its
+       caption. Change the pace with the duration alone. */
+    @media (prefers-reduced-motion: no-preference) {
+      .still { opacity: 0; }
+      .dot { opacity: 1; }
+      .anim { animation: 27s ease-in-out infinite; }
+      .c1 { animation-name: c1; } .c2 { animation-name: c2; } .c3 { animation-name: c3; }
+      .c4 { animation-name: c4; } .c5 { animation-name: c5; } .c6 { animation-name: c6; }
+      .c7 { animation-name: c7; } .c8 { animation-name: c8; } .d1 { animation-name: d1; }
+      .d2 { animation-name: d2; } .d4 { animation-name: d4; } .d5 { animation-name: d5; }
+      .d7 { animation-name: d7; } .d8 { animation-name: d8; } .r3 { animation-name: r3; }
+      .r6 { animation-name: r6; } .t1 { animation-name: t1; } .t2 { animation-name: t2; }
+      .t3 { animation-name: t3; } .t4 { animation-name: t4; } .t5 { animation-name: t5; }
+      .t6d { animation-name: t6d; } .t6e { animation-name: t6e; } .t7d { animation-name: t7d; }
+      .t7e { animation-name: t7e; } .t8d { animation-name: t8d; } .t8e { animation-name: t8e; }
+      .reset { animation-name: reset; }
+    }
+
+    /* Captions and progress dots. */
+    @keyframes c1 { 0% { opacity: 0; } 1%, 10.2% { opacity: 1; } 11%, 100% { opacity: 0; } }
+    @keyframes c2 { 0%, 11% { opacity: 0; } 12%, 21.2% { opacity: 1; } 22%, 100% { opacity: 0; } }
+    @keyframes c3 { 0%, 22% { opacity: 0; } 23%, 32.2% { opacity: 1; } 33%, 100% { opacity: 0; } }
+    @keyframes c4 { 0%, 33% { opacity: 0; } 34%, 43.2% { opacity: 1; } 44%, 100% { opacity: 0; } }
+    @keyframes c5 { 0%, 44% { opacity: 0; } 45%, 54.2% { opacity: 1; } 55%, 100% { opacity: 0; } }
+    @keyframes c6 { 0%, 55% { opacity: 0; } 56%, 65.2% { opacity: 1; } 66%, 100% { opacity: 0; } }
+    @keyframes c7 { 0%, 66% { opacity: 0; } 67%, 76.2% { opacity: 1; } 77%, 100% { opacity: 0; } }
+    @keyframes c8 { 0%, 77% { opacity: 0; } 78%, 96% { opacity: 1; } 98.5%, 100% { opacity: 0; } }
+
+    /* Connections draw from the dialer and then stay. */
+    @keyframes d1 { 0%, 1% { stroke-dashoffset: 1.02; } 4%, 100% { stroke-dashoffset: 0; } }
+    @keyframes d2 { 0%, 12% { stroke-dashoffset: 1.02; } 15%, 100% { stroke-dashoffset: 0; } }
+    @keyframes d4 { 0%, 34% { stroke-dashoffset: 1.02; } 37%, 100% { stroke-dashoffset: 0; } }
+    @keyframes d5 { 0%, 45% { stroke-dashoffset: 1.02; } 48%, 100% { stroke-dashoffset: 0; } }
+    @keyframes d7 { 0%, 67% { stroke-dashoffset: 1.02; } 70%, 100% { stroke-dashoffset: 0; } }
+    @keyframes d8 { 0%, 78% { stroke-dashoffset: 1.02; } 81%, 100% { stroke-dashoffset: 0; } }
+
+    /* Referrals appear for their step and then dim. */
+    @keyframes r3 { 0%, 23% { opacity: 0; } 24.3%, 31.3% { opacity: 1; } 32.6%, 100% { opacity: .4; } }
+    @keyframes r6 { 0%, 56% { opacity: 0; } 57.3%, 64.3% { opacity: 1; } 65.6%, 100% { opacity: .4; } }
+
+    /* Messages travel from the sender to the receiver. */
+    @keyframes t1 { 0%, 4% { opacity: 0; transform: translate(327.4px, 286px); } 4.6% { opacity: 1; transform: translate(327.4px, 286px); } 9% { opacity: 1; transform: translate(271.2px, 166px); } 9.8%, 100% { opacity: 0; transform: translate(271.2px, 166px); } }
+    @keyframes t2 { 0%, 15% { opacity: 0; transform: translate(284.6px, 166px); } 15.6% { opacity: 1; transform: translate(284.6px, 166px); } 20% { opacity: 1; transform: translate(340.8px, 286px); } 20.8%, 100% { opacity: 0; transform: translate(340.8px, 286px); } }
+    @keyframes t3 { 0%, 24.3% { opacity: 0; transform: translate(292px, 88px); } 24.9% { opacity: 1; transform: translate(292px, 88px); } 29.6% { opacity: 1; transform: translate(428px, 88px); } 30.5%, 100% { opacity: 0; transform: translate(428px, 88px); } }
+    @keyframes t4 { 0%, 37% { opacity: 0; transform: translate(435.4px, 166px); } 37.6% { opacity: 1; transform: translate(435.4px, 166px); } 42% { opacity: 1; transform: translate(379.2px, 286px); } 42.8%, 100% { opacity: 0; transform: translate(379.2px, 286px); } }
+    @keyframes t5 { 0%, 48% { opacity: 0; transform: translate(392.6px, 286px); } 48.6% { opacity: 1; transform: translate(392.6px, 286px); } 53% { opacity: 1; transform: translate(448.8px, 166px); } 53.8%, 100% { opacity: 0; transform: translate(448.8px, 166px); } }
+    @keyframes t6d { 0%, 57.3% { opacity: 0; transform: translate(252px, 88px); } 57.9% { opacity: 1; transform: translate(252px, 88px); } 62.6% { opacity: 1; transform: translate(120px, 88px); } 63.5%, 100% { opacity: 0; transform: translate(120px, 88px); } }
+    @keyframes t6e { 0%, 57.3% { opacity: 0; transform: translate(468px, 88px); } 57.9% { opacity: 1; transform: translate(468px, 88px); } 62.6% { opacity: 1; transform: translate(600px, 88px); } 63.5%, 100% { opacity: 0; transform: translate(600px, 88px); } }
+    @keyframes t7d { 0%, 70% { opacity: 0; transform: translate(128.5px, 166px); } 70.6% { opacity: 1; transform: translate(128.5px, 166px); } 75% { opacity: 1; transform: translate(295.7px, 286px); } 75.8%, 100% { opacity: 0; transform: translate(295.7px, 286px); } }
+    @keyframes t7e { 0%, 70% { opacity: 0; transform: translate(591.5px, 166px); } 70.6% { opacity: 1; transform: translate(591.5px, 166px); } 75% { opacity: 1; transform: translate(424.3px, 286px); } 75.8%, 100% { opacity: 0; transform: translate(424.3px, 286px); } }
+    @keyframes t8d { 0%, 81% { opacity: 0; transform: translate(273.5px, 286px); } 81.6% { opacity: 1; transform: translate(273.5px, 286px); } 86% { opacity: 1; transform: translate(106.3px, 166px); } 86.8%, 100% { opacity: 0; transform: translate(106.3px, 166px); } }
+    @keyframes t8e { 0%, 81% { opacity: 0; transform: translate(446.5px, 286px); } 81.6% { opacity: 1; transform: translate(446.5px, 286px); } 86% { opacity: 1; transform: translate(613.7px, 166px); } 86.8%, 100% { opacity: 0; transform: translate(613.7px, 166px); } }
+
+    /* The picture clears before the loop restarts. */
+    @keyframes reset { 0%, 96% { opacity: 1; } 98.5%, 100% { opacity: 0; } }
+  </style>
+  <rect width="720" height="472" rx="10" fill="#fff"/>
+  <text x="360" y="32" class="name">A joins the cluster through its seed B</text>
+  <rect x="16" y="48" width="688" height="120" rx="7" fill="#f0fdf4"/>
+  <text x="360" y="67" class="detail">Validators already in the cluster</text>
+
+  <g class="anim reset">
+    <!-- Step 1: A connects to B. Step 2: B connects back. -->
+    <path class="line conn out anim d1" pathLength="1" d="M334 300 L266 155 L274.8 161.9 L266 155 L265.7 166.2"/>
+    <path class="line conn in anim d2" pathLength="1" d="M278 152 L346 297 L337.2 290.1 L346 297 L346.3 285.8"/>
+    <!-- Step 3: B refers A to C. -->
+    <g class="line ref anim r3">
+      <path class="dash" d="M292 104 V88 H428 V100"/>
+      <path d="M423 92 L428 101 L433 92"/>
+    </g>
+    <!-- Step 4: C connects to A. Step 5: A connects back. -->
+    <path class="line conn in anim d4" pathLength="1" d="M442 152 L374 297 L373.7 285.8 L374 297 L382.8 290.1"/>
+    <path class="line conn out anim d5" pathLength="1" d="M386 300 L454 155 L454.3 166.2 L454 155 L445.2 161.9"/>
+    <!-- Step 6: B refers A to D, and C refers A to E. -->
+    <g class="line ref anim r6">
+      <path class="dash" d="M252 104 V88 H120 V100"/>
+      <path d="M115 92 L120 101 L125 92"/>
+      <path class="dash" d="M468 104 V88 H600 V100"/>
+      <path d="M595 92 L600 101 L605 92"/>
+    </g>
+    <!-- Step 7: D and E connect to A. Step 8: A connects back. -->
+    <path class="line conn in anim d7" pathLength="1" d="M109 152 L311 297 L300 295.2 L311 297 L305.8 287.1"/>
+    <path class="line conn in anim d7" pathLength="1" d="M611 152 L409 297 L414.2 287.1 L409 297 L420 295.2"/>
+    <path class="line conn out anim d8" pathLength="1" d="M293 300 L91 155 L102 156.8 L91 155 L96.2 164.9"/>
+    <path class="line conn out anim d8" pathLength="1" d="M427 300 L629 155 L623.8 164.9 L629 155 L618 156.8"/>
+  </g>
+
+  <g stroke="#64748b">
+    <rect x="48" y="104" width="104" height="48" rx="7" fill="#dcfce7"/>
+    <rect x="220" y="104" width="104" height="48" rx="7" fill="#dcfce7"/>
+    <rect x="396" y="104" width="104" height="48" rx="7" fill="#dcfce7"/>
+    <rect x="568" y="104" width="104" height="48" rx="7" fill="#dcfce7"/>
+    <rect x="270" y="300" width="180" height="52" rx="7" fill="#dbeafe"/>
+  </g>
+  <text x="100" y="125" class="name">D</text>
+  <text x="100" y="143" class="detail">Validator</text>
+  <text x="272" y="125" class="name">B</text>
+  <text x="272" y="143" class="detail">Seed</text>
+  <text x="448" y="125" class="name">C</text>
+  <text x="448" y="143" class="detail">Validator</text>
+  <text x="620" y="125" class="name">E</text>
+  <text x="620" y="143" class="detail">Validator</text>
+  <text x="360" y="323" class="name">A</text>
+  <text x="360" y="342" class="detail">Newcomer</text>
+
+  <path class="line out" d="M138 374 H166 M157 369 L166 374 L157 379"/>
+  <text x="174" y="379" class="detail key">Connection from A</text>
+  <path class="line in" d="M323 374 H351 M342 369 L351 374 L342 379"/>
+  <text x="359" y="379" class="detail key">Connection to A</text>
+  <path class="line ref dash" d="M493 374 H519"/>
+  <path class="line ref" d="M512 369 L521 374 L512 379"/>
+  <text x="529" y="379" class="detail key">Referral</text>
+
+  <rect x="16" y="396" width="688" height="44" rx="7" fill="#f1f5f9"/>
+  <text x="360" y="424" class="label still">Referrals spread A’s socket. C, D, and E connect to A, and A connects back.</text>
+  <text x="360" y="424" class="label cap anim c1">1. A connects to its seed B and sends its ContactInfo.</text>
+  <text x="360" y="424" class="label cap anim c2">2. B connects back to A and sends its ContactInfo.</text>
+  <text x="360" y="424" class="label cap anim c3">3. B sends C a referral that lists A’s Beacon socket.</text>
+  <text x="360" y="424" class="label cap anim c4">4. C connects to A and sends its ContactInfo.</text>
+  <text x="360" y="424" class="label cap anim c5">5. A connects back to C and sends its ContactInfo.</text>
+  <text x="360" y="424" class="label cap anim c6">6. B and C send referrals to D and E.</text>
+  <text x="360" y="424" class="label cap anim c7">7. D and E connect to A and send their ContactInfo.</text>
+  <text x="360" y="424" class="label cap anim c8">8. A connects back to D and E and sends its ContactInfo.</text>
+
+  <g class="dot">
+    <circle cx="304" cy="456" r="3.5"/><circle cx="320" cy="456" r="3.5"/><circle cx="336" cy="456" r="3.5"/><circle cx="352" cy="456" r="3.5"/><circle cx="368" cy="456" r="3.5"/><circle cx="384" cy="456" r="3.5"/><circle cx="400" cy="456" r="3.5"/><circle cx="416" cy="456" r="3.5"/>
+  </g>
+  <circle class="on anim c1" cx="304" cy="456" r="3.5"/>
+  <circle class="on anim c2" cx="320" cy="456" r="3.5"/>
+  <circle class="on anim c3" cx="336" cy="456" r="3.5"/>
+  <circle class="on anim c4" cx="352" cy="456" r="3.5"/>
+  <circle class="on anim c5" cx="368" cy="456" r="3.5"/>
+  <circle class="on anim c6" cx="384" cy="456" r="3.5"/>
+  <circle class="on anim c7" cx="400" cy="456" r="3.5"/>
+  <circle class="on anim c8" cx="416" cy="456" r="3.5"/>
+
+  <g class="tok anim t1"><rect x="-47" y="-11" width="94" height="22" rx="11" fill="#2563eb"/><text y="4.5">ContactInfo</text></g>
+  <g class="tok anim t2"><rect x="-47" y="-11" width="94" height="22" rx="11" fill="#047857"/><text y="4.5">ContactInfo</text></g>
+  <g class="tok anim t3"><rect x="-34" y="-11" width="68" height="22" rx="11" fill="#7c3aed"/><text y="4.5">Referral</text></g>
+  <g class="tok anim t4"><rect x="-47" y="-11" width="94" height="22" rx="11" fill="#047857"/><text y="4.5">ContactInfo</text></g>
+  <g class="tok anim t5"><rect x="-47" y="-11" width="94" height="22" rx="11" fill="#2563eb"/><text y="4.5">ContactInfo</text></g>
+  <g class="tok anim t6d"><rect x="-34" y="-11" width="68" height="22" rx="11" fill="#7c3aed"/><text y="4.5">Referral</text></g>
+  <g class="tok anim t6e"><rect x="-34" y="-11" width="68" height="22" rx="11" fill="#7c3aed"/><text y="4.5">Referral</text></g>
+  <g class="tok anim t7d"><rect x="-47" y="-11" width="94" height="22" rx="11" fill="#047857"/><text y="4.5">ContactInfo</text></g>
+  <g class="tok anim t7e"><rect x="-47" y="-11" width="94" height="22" rx="11" fill="#047857"/><text y="4.5">ContactInfo</text></g>
+  <g class="tok anim t8d"><rect x="-47" y="-11" width="94" height="22" rx="11" fill="#2563eb"/><text y="4.5">ContactInfo</text></g>
+  <g class="tok anim t8e"><rect x="-47" y="-11" width="94" height="22" rx="11" fill="#2563eb"/><text y="4.5">ContactInfo</text></g>
+</svg>
